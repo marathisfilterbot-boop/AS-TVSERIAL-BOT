@@ -1,0 +1,158 @@
+"""Search sessions, result rendering, facets (language/season/episode/quality/year) and spell check."""
+import secrets
+import time
+
+from pyrogram.errors import MessageNotModified
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+
+from config import Config
+from core import db, reply_temp, sessions, spell
+from utils import esc, humanbytes, parse_query, titles_cache
+
+FACETS = [
+    ("language", "🌐 Language"), ("season", "📺 Season"), ("episode", "🎞 Episode"),
+    ("quality", "💿 Quality"), ("year", "📅 Year"),
+]
+
+
+def sort_key(d):
+    return (
+        (d.get("title") or "").lower(), d.get("season") or 0, d.get("air_date") or "",
+        d.get("episode") or 0, (d.get("file_name") or "").lower(),
+    )
+
+
+def _match(d, kind, val):
+    if kind == "language":
+        return val in (d.get("language") or [])
+    return str(d.get(kind)) == val
+
+
+def view(sess):
+    res = sess["results"]
+    for k, v in sess["f"].items():
+        res = [d for d in res if _match(d, k, v)]
+    return res
+
+
+def facet_values(sess, kind):
+    res = sess["results"]
+    for k, v in sess["f"].items():
+        if k != kind:
+            res = [d for d in res if _match(d, k, v)]
+    vals = set()
+    for d in res:
+        x = d.get(kind)
+        if kind == "language":
+            vals.update(x or [])
+        elif x not in (None, ""):
+            vals.add(str(x))
+    if kind == "language":
+        return sorted(vals, key=str.lower)
+    return sorted(vals, key=lambda s: int("".join(c for c in s if c.isdigit()) or 0))
+
+
+def page_uids(sess, page):
+    res = view(sess)
+    per = Config.PER_PAGE
+    return [d["_id"] for d in res[page * per:(page + 1) * per]]
+
+
+def render(sess, sid, client, group):
+    res = view(sess)
+    per = Config.PER_PAGE
+    pages = max(1, (len(res) + per - 1) // per)
+    page = max(0, min(sess["page"], pages - 1))
+    sess["page"] = page
+    rows = []
+    for d in res[page * per:(page + 1) * per]:
+        label = f"[{humanbytes(d.get('file_size'))}] {d['file_name']}"[:60]
+        if group:
+            rows.append([Btn(label, url=f"https://t.me/{client.me.username}?start=f_{d['_id']}")])
+        else:
+            rows.append([Btn(label, callback_data=f"gf#{d['_id']}")])
+    if res:
+        if group:
+            rows.append([Btn(f"📤 Send all on this page", url=f"https://t.me/{client.me.username}?start=a_{sid}_{page}")])
+        else:
+            rows.append([Btn("📤 Send all on this page", callback_data=f"sa#{sid}#{page}")])
+    nav = []
+    if page > 0:
+        nav.append(Btn("◀️ Back", callback_data=f"pg#{sid}#{page - 1}"))
+    nav.append(Btn(f"{page + 1}/{pages}", callback_data="noop"))
+    if page < pages - 1:
+        nav.append(Btn("Next ▶️", callback_data=f"pg#{sid}#{page + 1}"))
+    rows.append(nav)
+    fbtns = [Btn(label, callback_data=f"fk#{sid}#{kind}") for kind, label in FACETS if len(facet_values(sess, kind)) > 1]
+    for i in range(0, len(fbtns), 3):
+        rows.append(fbtns[i:i + 3])
+    if sess["f"]:
+        rows.append([Btn("♻️ Reset filters", callback_data=f"fr#{sid}")])
+    rows.append([Btn("✖️ Close", callback_data="close")])
+    text = f"🎬 <b>{esc(sess['query'])}</b> — {len(res)} file(s)"
+    if sess["f"]:
+        text += "\n🔎 " + ", ".join(f"{k}: {v}" for k, v in sess["f"].items())
+    if sess.get("note"):
+        text += f"\nℹ️ {sess['note']}"
+    text += f"\n👤 {sess['who']}"
+    if len(sess["results"]) >= Config.MAX_RESULTS:
+        text += f"\n⚠️ Showing the first {Config.MAX_RESULTS} matches — add season/episode/year to narrow down."
+    return text, Markup(rows)
+
+
+async def _show(target, edit, text, markup):
+    try:
+        if edit:
+            await target.edit_text(text, reply_markup=markup)
+        else:
+            await target.reply(text, reply_markup=markup, quote=True)
+    except MessageNotModified:
+        pass
+
+
+async def run_search(client, query, user, target, *, group, who, edit=False):
+    words, flt = parse_query(query)
+    if not words and not flt:
+        return False
+    results = await db.search(words, flt)
+    note = ""
+    if not results and flt and words:
+        results = await db.search(words, {})
+        if results:
+            note = "No exact match for the season/episode/quality/year you typed — showing everything found."
+    if not results:
+        await _no_results(client, query, words, user, target, group, edit)
+        return False
+    results.sort(key=sort_key)
+    sid = secrets.token_hex(4)
+    sess = {"uid": user.id, "query": query, "results": results, "f": {}, "page": 0, "note": note, "who": who, "group": group}
+    sessions[sid] = sess
+    text, markup = render(sess, sid, client, group)
+    await _show(target, edit, text, markup)
+    return True
+
+
+async def _no_results(client, query, words, user, target, group, edit):
+    sugg = await titles_cache.suggest(" ".join(words) or query, Config.SPELL_LIMIT) if db.on("spell_check") else []
+    if sugg:
+        rows = []
+        for t in sugg:
+            key = secrets.token_hex(4)
+            spell[key] = (user.id, t)
+            rows.append([Btn(f"🔎 {t}"[:60], callback_data=f"sp#{key}")])
+        rows.append([Btn("✖️ Close", callback_data="close")])
+        text = f"❌ No results for <b>{esc(query)}</b>.\n\n🔤 <b>Did you mean:</b>"
+        if edit:
+            await target.edit_text(text, reply_markup=Markup(rows))
+        else:
+            m = await target.reply(text, reply_markup=Markup(rows), quote=True)
+            if group:
+                await db.schedule_delete(client.me.id, m.chat.id, m.id, time.time() + 120)
+        return
+    text = f"❌ No results for <b>{esc(query)}</b>.\nCheck the spelling or try just the serial name."
+    if edit:
+        await target.edit_text(text)
+    elif group:
+        await reply_temp(client, target, text, 30)
+    else:
+        await target.reply(text, quote=True)

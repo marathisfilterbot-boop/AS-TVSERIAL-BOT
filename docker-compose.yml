@@ -1,0 +1,18 @@
+# docker compose up -d --build
+# Uses the bundled MongoDB unless DATABASE_URI is set in .env to an Atlas URI.
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URI: ${DATABASE_URI:-mongodb://mongo:27017}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mongo
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - ./mongo-data:/data/db

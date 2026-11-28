@@ -1,0 +1,366 @@
+"""Pure helpers: file-name parser for TV serials, spell check, shortener, small utils."""
+import asyncio
+import difflib
+import hashlib
+import hmac
+import html
+import json
+import logging
+import re
+import time
+import unicodedata
+from collections import OrderedDict
+from datetime import date
+from urllib.parse import quote_plus
+
+from config import Config
+
+log = logging.getLogger("utils")
+
+esc = html.escape
+
+
+# --------------------------------------------------------------------------- misc
+def humanbytes(size):
+    size = float(size or 0)
+    labels = ("B", "KB", "MB", "GB", "TB")
+    n = 0
+    while size >= 1024 and n < len(labels) - 1:
+        size /= 1024
+        n += 1
+    return f"{int(size)} B" if n == 0 else f"{size:.2f} {labels[n]}"
+
+
+def human_time(seconds):
+    seconds = int(seconds)
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    parts = []
+    if d:
+        parts.append(f"{d}d")
+    if h:
+        parts.append(f"{h}h")
+    if m:
+        parts.append(f"{m}m")
+    if s or not parts:
+        parts.append(f"{s}s")
+    return " ".join(parts)
+
+
+def sign(value, n=12):
+    """Short HMAC used in stream links."""
+    return hmac.new(Config.SECRET_KEY.encode(), str(value).encode(), hashlib.sha256).hexdigest()[:n]
+
+
+class TTLDict:
+    """Tiny in-memory cache with expiry and a size cap."""
+
+    def __init__(self, ttl=3600, maxsize=10000):
+        self.ttl = ttl
+        self.maxsize = maxsize
+        self._d = OrderedDict()
+
+    def __setitem__(self, key, value):
+        self._d[key] = (time.time() + self.ttl, value)
+        self._d.move_to_end(key)
+        while len(self._d) > self.maxsize:
+            self._d.popitem(last=False)
+
+    def get(self, key, default=None):
+        item = self._d.get(key)
+        if not item:
+            return default
+        if item[0] < time.time():
+            self._d.pop(key, None)
+            return default
+        return item[1]
+
+    def __contains__(self, key):
+        return self.get(key) is not None
+
+    def pop(self, key, default=None):
+        item = self._d.pop(key, None)
+        return item[1] if item else default
+
+
+# --------------------------------------------------------------------------- text normalising
+def _keep(ch):
+    # keep letters, digits and combining marks (Devanagari vowel signs!)
+    return unicodedata.category(ch)[0] in "LNM"
+
+
+def words(text):
+    """Lower-case word list. Works for Latin and Devanagari."""
+    text = (text or "").lower()
+    return "".join(ch if _keep(ch) else " " for ch in text).split()
+
+
+# --------------------------------------------------------------------------- TV serial parser
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+DATE_TXT = re.compile(
+    r"(?<![a-z0-9])(\d{1,2})(?:st|nd|rd|th)?[\s._-]*(" + "|".join(_MONTHS) + r")[a-z]*[\s._,'-]*((?:19|20)\d{2})(?![a-z0-9])",
+    re.I,
+)
+DATE_ISO = re.compile(r"(?<![0-9])((?:19|20)\d{2})[-./](\d{1,2})[-./](\d{1,2})(?![0-9])")
+DATE_DMY = re.compile(r"(?<![0-9])(\d{1,2})[-./](\d{1,2})[-./]((?:19|20)\d{2})(?![0-9])")
+SXE = re.compile(
+    r"(?<![a-z0-9])s(?:eason)?[\s._-]*(\d{1,2})[\s._-]*(?:e|ep|episode)[\s._-]*(\d{1,4})(?![a-z0-9])",
+    re.I,
+)
+SEASON = re.compile(r"(?<![a-z0-9])(?:season|s)[\s._-]*(\d{1,2})(?![a-z0-9])", re.I)
+EPISODE = re.compile(r"(?<![a-z0-9])(?:episode|ep|e)[\s._-]*(\d{1,4})(?![a-z0-9])", re.I)
+XFMT = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?![a-z0-9])", re.I)
+RES = re.compile(r"(?<![a-z0-9])(2160p|4k|1440p|1080p|720p|576p|540p|480p|360p|240p)(?![a-z0-9])", re.I)
+YEAR = re.compile(r"(?<![a-z0-9])((?:19|20)\d{2})(?![a-z0-9])")
+SRC = re.compile(
+    r"(?<![a-z0-9])(web[\s._-]?dl|webrip|hdtv|hdrip|bluray|brrip|dvdrip|x26[45]|hevc|h[\s._]?26[45]|10bit|"
+    r"aac\d*|ddp\d*|esubs?|zee5|hotstar|sonyliv|voot|jiocinema|sunnxt|mxplayer|netflix|amzn|dsnp|nf)(?![a-z0-9])",
+    re.I,
+)
+
+LANGS = {
+    "hindi": "Hindi", "hin": "Hindi", "हिंदी": "Hindi", "हिन्दी": "Hindi",
+    "marathi": "Marathi", "मराठी": "Marathi",
+    "tamil": "Tamil", "telugu": "Telugu", "malayalam": "Malayalam", "kannada": "Kannada",
+    "bengali": "Bengali", "bangla": "Bengali", "punjabi": "Punjabi", "gujarati": "Gujarati",
+    "urdu": "Urdu", "bhojpuri": "Bhojpuri", "odia": "Odia", "assamese": "Assamese",
+    "english": "English", "eng": "English", "korean": "Korean", "japanese": "Japanese",
+    "chinese": "Chinese", "turkish": "Turkish", "thai": "Thai", "spanish": "Spanish",
+}
+LANG = re.compile(
+    r"(?<![a-z0-9])(" + "|".join(re.escape(k) for k in sorted(LANGS, key=len, reverse=True)) + r")(?![a-z0-9])",
+    re.I,
+)
+
+EXT = re.compile(r"\.(mkv|mp4|avi|mov|webm|m4v|ts|flv|wmv|mp3|m4a|flac|zip|rar|7z|srt|pdf|apk)$", re.I)
+_URL = re.compile(
+    r"(?:https?://|www\.)\S+|@\w+|\b[\w-]+\.(?:com|net|org|xyz|club|vip|site|fun|pw|lol|cc|ws|top)\b",
+    re.I,
+)
+_LEAD_BRACKET = re.compile(r"^\s*(?:[\[\(\{][^\]\)\}]*[\]\)\}]\s*)+")
+STOP = {"serial", "series", "episode", "episodes", "download", "watch", "online", "free", "full", "hd", "tv", "show"}
+
+
+def _pre(name):
+    name = EXT.sub("", name or "")
+    name = _URL.sub(" ", name)
+    name = _LEAD_BRACKET.sub("", name)
+    return re.sub(r"[_\[\]\(\)\{\}|~+,;!\"'`*]", " ", name)  # 1:1 char replacement
+
+
+def _extract(s):
+    """Find season/episode/date/quality/year/language inside s.
+
+    Returns (fields, spans). spans = [(start, end)] of everything that was matched,
+    so the caller can cut the title in front of the first marker.
+    """
+    spans = []
+    out = {}
+    work = s
+
+    def blank(m):
+        nonlocal work
+        spans.append((m.start(), m.end()))
+        work = work[: m.start()] + " " * (m.end() - m.start()) + work[m.end():]
+
+    # 1) air date (daily serials: "27th November 2026", "2026-11-27", "27.11.2026")
+    found = False
+    for rx, kind in ((DATE_TXT, "txt"), (DATE_ISO, "iso"), (DATE_DMY, "dmy")):
+        for m in rx.finditer(work):
+            try:
+                if kind == "txt":
+                    d = date(int(m.group(3)), _MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)))
+                elif kind == "iso":
+                    d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                else:
+                    d = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            except ValueError:
+                continue
+            out["air_date"] = d.isoformat()
+            out["year"] = d.year
+            blank(m)
+            found = True
+            break
+        if found:
+            break
+
+    # 2) season / episode
+    m = SXE.search(work)
+    if m:
+        out["season"], out["episode"] = int(m.group(1)), int(m.group(2))
+        blank(m)
+    else:
+        m = SEASON.search(work)
+        if m:
+            out["season"] = int(m.group(1))
+            blank(m)
+        m = EPISODE.search(work)
+        if m:
+            out["episode"] = int(m.group(1))
+            blank(m)
+        if "season" not in out and "episode" not in out:
+            m = XFMT.search(work)
+            if m:
+                out["season"], out["episode"] = int(m.group(1)), int(m.group(2))
+                blank(m)
+
+    # 3) quality
+    m = RES.search(work)
+    if m:
+        q = m.group(1).lower()
+        out["quality"] = "2160p" if q == "4k" else q
+        blank(m)
+
+    # 4) year
+    if "year" not in out:
+        m = YEAR.search(work)
+        if m:
+            out["year"] = int(m.group(1))
+            blank(m)
+
+    # 5) languages
+    langs = []
+    for m in list(LANG.finditer(work)):
+        name = LANGS[m.group(1).lower()] if m.group(1).lower() in LANGS else LANGS.get(m.group(1))
+        if name and name not in langs:
+            langs.append(name)
+        blank(m)
+    if langs:
+        out["language"] = langs
+
+    # 6) source / codec tags (only used to cut the title)
+    for m in list(SRC.finditer(work)):
+        blank(m)
+
+    return out, spans
+
+
+def parse_filename(name, caption=""):
+    """File name -> searchable document fields."""
+    s1 = _pre(name)
+    fields, spans = _extract(s1)
+    s2 = re.sub(r"[.\-:]", " ", s1)  # same length as s1
+    cut = min((a for a, _ in spans), default=len(s2))
+    title = re.sub(r"\s+", " ", s2[:cut]).strip()
+    if not title:
+        title = re.sub(r"\s+", " ", s2).strip()
+    toks = words(s2)
+    toks += [l.lower() for l in fields.get("language", [])]
+    if fields.get("quality"):
+        toks.append(fields["quality"])
+    if caption:
+        toks += words(caption[:300])
+    doc = {
+        "title": title,
+        "title_key": " ".join(words(title)),
+        "tokens": list(dict.fromkeys(toks))[:60],
+    }
+    doc.update(fields)
+    return doc
+
+
+def parse_query(text):
+    """User query -> (title_words, filters). 'anupamaa s01e05 720p hindi' works."""
+    s1 = _pre(text)
+    fields, spans = _extract(s1)
+    work = list(re.sub(r"[.\-:]", " ", s1))
+    for a, b in spans:
+        for i in range(a, b):
+            work[i] = " "
+    ws = words("".join(work))
+    if len(ws) > 1:
+        ws = [w for w in ws if w not in STOP] or ws
+    flt = {k: fields[k] for k in ("season", "episode", "quality", "year", "air_date") if k in fields}
+    if fields.get("language"):
+        flt["language"] = fields["language"]
+    return ws, flt
+
+
+def build_doc(msg, media, ftype):
+    """Pyrogram message -> mongo document (stored in the files collection)."""
+    caption = (msg.caption or "") if hasattr(msg, "caption") else ""
+    name = getattr(media, "file_name", None)
+    if not name:
+        first = caption.strip().splitlines()[0] if caption.strip() else ""
+        name = first[:120] or f"{ftype}_{msg.id}"
+    doc = {
+        "_id": media.file_unique_id,
+        "file_id": media.file_id,
+        "file_name": name,
+        "file_size": getattr(media, "file_size", 0) or 0,
+        "file_type": ftype,
+        "mime": getattr(media, "mime_type", None),
+        "caption": caption[:300],
+        "chat_id": msg.chat.id,
+        "msg_id": msg.id,
+        "ts": time.time(),
+    }
+    doc.update(parse_filename(name, caption))
+    return doc
+
+
+# --------------------------------------------------------------------------- spell check
+def norm_key(text):
+    return " ".join(words(text))
+
+
+def suggest_titles(query, keys, titles, limit=5):
+    """keys = normalised titles, titles = display titles (same order)."""
+    q = norm_key(query)
+    if not q or not keys:
+        return []
+    try:
+        from rapidfuzz import fuzz, process
+
+        res = process.extract(q, keys, scorer=fuzz.WRatio, limit=limit + 3, score_cutoff=72)
+        idxs = [i for _k, _s, i in res]
+    except ImportError:  # slower stdlib fallback
+        close = difflib.get_close_matches(q, keys, n=limit + 3, cutoff=0.65)
+        pos = {k: i for i, k in enumerate(keys)}
+        idxs = [pos[k] for k in close]
+    out = []
+    for i in idxs:
+        if keys[i] != q and titles[i] not in out:
+            out.append(titles[i])
+    return out[:limit]
+
+
+class TitleCache:
+    def __init__(self):
+        self.keys, self.titles, self.updated = [], [], 0.0
+
+    def set(self, mapping):
+        self.keys = list(mapping.keys())
+        self.titles = [mapping[k] for k in self.keys]
+        self.updated = time.time()
+
+    async def suggest(self, query, limit=5):
+        return await asyncio.to_thread(suggest_titles, query, self.keys, self.titles, limit)
+
+
+titles_cache = TitleCache()
+
+
+# --------------------------------------------------------------------------- shortener
+async def shorten(url):
+    if not (Config.SHORTENER_URL and Config.SHORTENER_API):
+        return url
+    api = f"https://{Config.SHORTENER_URL}/api?api={Config.SHORTENER_API}&url={quote_plus(url)}"
+    try:
+        import aiohttp
+
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.get(api) as r:
+                text = (await r.text()).strip()
+        try:
+            data = json.loads(text)
+            link = data.get("shortenedUrl") or data.get("shortlink") or data.get("short_url")
+        except ValueError:
+            link = text if text.startswith("http") else None
+        return link or url
+    except Exception as e:  # never block the user because the shortener is down
+        log.warning("shortener failed: %s", e)
+        return url

@@ -1,0 +1,322 @@
+"""Shared state and helpers used by every plugin (delivery, access gate, logging)."""
+import asyncio
+import logging
+import secrets
+import time
+
+from pyrogram import filters
+from pyrogram.enums import ChatMemberStatus
+from pyrogram.errors import FloodWait, UserNotParticipant
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+
+from config import Config
+from database import Database
+from utils import TTLDict, esc, humanbytes, shorten, sign, titles_cache
+
+log = logging.getLogger("core")
+
+db = Database()
+clients = {}  # bot_id -> pyrogram Client (main bot + clones)
+state = {"main": None, "started": time.time(), "indexing": False, "cancel_index": False}
+sessions = TTLDict(1800, Config.MAX_SESSIONS)  # search sessions
+pending = TTLDict(600, 500)  # admin confirmations
+spell = TTLDict(1800, 5000)
+_invite_links = TTLDict(6 * 3600, 200)
+_joined = TTLDict(300, 50000)
+_cooldown = TTLDict(3, 50000)
+
+
+# --------------------------------------------------------------------------- filters
+def is_admin(uid):
+    return uid in Config.ADMINS
+
+
+async def _main(_, client, __):
+    return state["main"] is client
+
+
+async def _admin(_, __, m):
+    u = getattr(m, "from_user", None)
+    return bool(u and u.id in Config.ADMINS)
+
+
+async def _not_banned(_, __, m):
+    u = getattr(m, "from_user", None)
+    return not (u and u.id in db.banned_users)
+
+
+main_bot = filters.create(_main)
+admin_only = filters.create(_admin)
+not_banned = filters.create(_not_banned)
+
+
+def cooling(user_id):
+    """True when the user is sending requests too fast."""
+    if user_id in _cooldown:
+        return True
+    _cooldown[user_id] = 1
+    return False
+
+
+# --------------------------------------------------------------------------- logging
+async def log_ch(text):
+    if not Config.LOG_CHANNEL or not state["main"]:
+        return
+    try:
+        await state["main"].send_message(Config.LOG_CHANNEL, text, disable_web_page_preview=True)
+    except Exception as e:
+        log.warning("log channel failed: %s", e)
+
+
+def mention(user):
+    return f'<a href="tg://user?id={user.id}">{esc(user.first_name or str(user.id))}</a>'
+
+
+# --------------------------------------------------------------------------- captions & links
+class _Safe(dict):
+    def __missing__(self, key):
+        return ""
+
+
+def make_caption(doc, udoc=None):
+    tpl = (udoc or {}).get("caption") or Config.FILE_CAPTION
+    langs = doc.get("language") or []
+    data = _Safe(
+        file_name=esc(doc.get("file_name", "")),
+        file_size=humanbytes(doc.get("file_size", 0)),
+        title=esc(doc.get("title", "")),
+        season=doc.get("season") or "",
+        episode=doc.get("episode") or "",
+        quality=doc.get("quality") or "",
+        year=doc.get("year") or "",
+        language=", ".join(langs) if isinstance(langs, list) else langs,
+        air_date=doc.get("air_date") or "",
+    )
+    try:
+        return tpl.format_map(data)[:1024]
+    except Exception:
+        return Config.FILE_CAPTION.format_map(data)[:1024]
+
+
+async def maybe_short(url):
+    return await shorten(url) if db.on("shortener") else url
+
+
+async def stream_links(uid):
+    """(watch_url, download_url) or None. File is copied once to BIN_CHANNEL."""
+    if not (db.on("stream") and Config.URL and Config.BIN_CHANNEL):
+        return None
+    doc = await db.get_file(uid)
+    if not doc:
+        return None
+    bin_id = doc.get("bin_id")
+    if not bin_id:
+        m = await state["main"].copy_message(Config.BIN_CHANNEL, doc["chat_id"], doc["msg_id"])
+        bin_id = m.id
+        await db.set_bin_id(uid, bin_id)
+    h = sign(bin_id)
+    return f"{Config.URL}/watch/{bin_id}/{h}", f"{Config.URL}/dl/{bin_id}/{h}"
+
+
+def file_markup(uid):
+    if db.on("stream") and Config.URL and Config.BIN_CHANNEL:
+        return Markup([[Btn("▶️ Stream / ⬇️ Download link", callback_data=f"st#{uid}")]])
+    return None
+
+
+# --------------------------------------------------------------------------- gate: force-sub, verify, limits
+async def _invite(ch):
+    link = _invite_links.get(ch)
+    if link:
+        return link
+    main = state["main"]
+    if db.on("join_request"):
+        link = (await main.create_chat_invite_link(ch, creates_join_request=True)).invite_link
+    else:
+        link = await main.export_chat_invite_link(ch)
+    _invite_links[ch] = link
+    return link
+
+
+async def missing_subs(user_id):
+    if not db.on("force_sub"):
+        return []
+    missing = []
+    for ch in await db.fsub_chats():
+        if _joined.get((user_id, ch)):
+            continue
+        try:
+            m = await state["main"].get_chat_member(ch, user_id)
+            if m.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                raise UserNotParticipant()
+            _joined[(user_id, ch)] = True
+        except UserNotParticipant:
+            if db.on("join_request") and await db.has_join_request(user_id, ch):
+                _joined[(user_id, ch)] = True
+            else:
+                missing.append(ch)
+        except Exception as e:  # misconfigured channel must not lock everybody out
+            log.warning("force-sub check failed for %s: %s", ch, e)
+    return missing
+
+
+async def send_force_sub(client, user_id, retry_payload):
+    missing = await missing_subs(user_id)
+    if not missing:
+        return True
+    rows = []
+    for i, ch in enumerate(missing, 1):
+        try:
+            rows.append([Btn(f"📢 Join channel {i}", url=await _invite(ch))])
+        except Exception as e:
+            log.warning("invite link failed for %s: %s", ch, e)
+    if retry_payload:
+        rows.append([Btn("🔄 Try again", url=f"https://t.me/{client.me.username}?start={retry_payload}")])
+    note = "Send a join request" if db.on("join_request") else "Join"
+    await client.send_message(
+        user_id, f"🔒 <b>{note} to the channel(s) below to use this bot</b>, then press <b>Try again</b>.",
+        reply_markup=Markup(rows),
+    )
+    return False
+
+
+async def send_verify(client, user, payload):
+    token = secrets.token_urlsafe(8)
+    await db.save_token(token, user.id, payload)
+    link = await maybe_short(f"https://t.me/{client.me.username}?start=verify_{user.id}_{token}")
+    rows = [[Btn("✅ Verify now", url=link)]]
+    if Config.VERIFY_TUTORIAL:
+        rows.append([Btn("📖 How to verify", url=Config.VERIFY_TUTORIAL)])
+    text = f"🔐 <b>Verification required</b>\n\nVerify once and use the bot freely for <b>{Config.VERIFY_HOURS} hours</b>."
+    if db.on("premium"):
+        text += "\n\n💎 Premium members skip verification: /plans"
+    await client.send_message(user.id, text, reply_markup=Markup(rows))
+
+
+async def plans_text(client, user_id):
+    text = "💎 <b>Premium plans</b>\n\n" + "\n".join(f"• {n} — {p}" for n, _d, p in Config.PLANS)
+    text += f"\n\n{esc(Config.PAYMENT_INFO)}"
+    if db.on("referral"):
+        text += (
+            f"\n\n🎁 <b>Free premium:</b> invite {Config.REFERRAL_TARGET} friends and get "
+            f"{Config.REFERRAL_REWARD_DAYS} days.\nYour link: https://t.me/{client.me.username}?start=ref_{user_id}"
+        )
+    return text
+
+
+async def gate(client, user, retry_payload="", wanted=1):
+    """Run every access check. Returns how many files may be sent now (0 = blocked, prompt already sent)."""
+    if not await send_force_sub(client, user.id, retry_payload):
+        return 0
+    if is_admin(user.id):
+        return wanted
+    udoc = await db.get_user(user.id)
+    premium = db.is_premium(udoc) if db.on("premium") else False
+    if premium:
+        return wanted
+    if db.on("token_verify") and udoc.get("verify_until", 0) < time.time():
+        await send_verify(client, user, retry_payload)
+        return 0
+    if db.on("premium") and Config.FREE_DAILY_LIMIT > 0:
+        left = Config.FREE_DAILY_LIMIT - db.daily_count(udoc)
+        if left <= 0:
+            await client.send_message(
+                user.id,
+                f"⛔ Daily limit of {Config.FREE_DAILY_LIMIT} files reached.\n\n" + await plans_text(client, user.id),
+            )
+            return 0
+        return min(wanted, left)
+    return wanted
+
+
+# --------------------------------------------------------------------------- delivery
+async def send_file(client, chat_id, doc, udoc=None):
+    caption = make_caption(doc, udoc)
+    markup = file_markup(doc["_id"])
+    try:
+        return await client.send_cached_media(chat_id, doc["file_id"], caption=caption, reply_markup=markup)
+    except FloodWait as e:
+        await asyncio.sleep(e.value + 1)
+        return await client.send_cached_media(chat_id, doc["file_id"], caption=caption, reply_markup=markup)
+    except Exception:
+        # file_id belongs to the main bot; clones copy straight from the channel instead
+        try:
+            return await client.copy_message(chat_id, doc["chat_id"], doc["msg_id"], caption=caption, reply_markup=markup)
+        except Exception as e:
+            log.warning("could not deliver %s: %s", doc["_id"], e)
+            return None
+
+
+async def deliver(client, user, uids, retry_payload=""):
+    """Send one or more indexed files to the user's PM, after the access gate."""
+    allowed = await gate(client, user, retry_payload, wanted=len(uids))
+    if not allowed:
+        return 0
+    udoc = await db.get_user(user.id)
+    sent = []
+    for uid in uids[:allowed]:
+        doc = await db.get_file(uid)
+        if not doc:
+            await client.send_message(user.id, "❌ This file is no longer available.")
+            continue
+        msg = await send_file(client, user.id, doc, udoc)
+        if msg:
+            sent.append(msg)
+        else:
+            await client.send_message(user.id, "❌ Could not send this file. Please report it to the admins.")
+        await asyncio.sleep(0.3)
+    if not sent:
+        return 0
+    if db.on("premium") and not is_admin(user.id) and not db.is_premium(udoc):
+        await db.bump_daily(user.id, len(sent))
+    if db.on("auto_delete_pm") and Config.AUTO_DELETE_SECONDS > 0:
+        when = time.time() + Config.AUTO_DELETE_SECONDS
+        note = await client.send_message(
+            user.id,
+            f"⏳ These files will be deleted in <b>{Config.AUTO_DELETE_SECONDS // 60 or 1} min</b>. "
+            "Forward or save them now.",
+        )
+        for m in sent + [note]:
+            await db.schedule_delete(client.me.id, user.id, m.id, when)
+    if len(uids) > allowed:
+        await client.send_message(user.id, f"ℹ️ Only {allowed} of {len(uids)} files sent (daily limit). /plans")
+    return len(sent)
+
+
+async def reply_temp(client, message, text, seconds=45, **kw):
+    """Reply and schedule the reply for deletion (used for 'not found' notices in groups)."""
+    m = await message.reply(text, quote=True, **kw)
+    await db.schedule_delete(client.me.id, m.chat.id, m.id, time.time() + seconds)
+    return m
+
+
+# --------------------------------------------------------------------------- background loops
+async def delete_loop():
+    while True:
+        try:
+            due = await db.due_deletes()
+            for d in due:
+                c = clients.get(d["bot"])
+                if c:
+                    try:
+                        await c.delete_messages(d["chat"], d["msg"])
+                    except Exception:
+                        pass
+            await db.remove_deletes([d["_id"] for d in due])
+        except Exception:
+            log.exception("delete loop")
+        await asyncio.sleep(20)
+
+
+async def refresh_titles():
+    try:
+        titles_cache.set(await db.all_titles())
+        log.info("title cache: %d titles", len(titles_cache.keys))
+    except Exception:
+        log.exception("title cache refresh failed")
+
+
+async def title_loop():
+    while True:
+        await refresh_titles()
+        await asyncio.sleep(1800)

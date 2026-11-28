@@ -1,0 +1,10 @@
+.env
+*.session
+*.session-journal
+bot.log*
+restart.json
+downloads/
+__pycache__/
+venv/
+.venv/
+mongo-data/

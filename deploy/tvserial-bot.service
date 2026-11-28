@@ -1,0 +1,16 @@
+# sudo cp deploy/tvserial-bot.service /etc/systemd/system/
+# sudo systemctl daemon-reload && sudo systemctl enable --now tvserial-bot
+[Unit]
+Description=TV Serial AutoFilter Bot
+After=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/tvserial-autofilter-bot
+EnvironmentFile=/opt/tvserial-autofilter-bot/.env
+ExecStart=/opt/tvserial-autofilter-bot/venv/bin/python bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

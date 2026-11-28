@@ -1,0 +1,427 @@
+"""MongoDB layer (Motor).
+
+* The first DATABASE_URI is the "meta" database: users, chats, settings, filters...
+* Every DATABASE_URI also stores indexed files. With the multi_db feature ON,
+  new files go to the first database that is still below DB_SIZE_LIMIT_MB;
+  searches always read from all databases in parallel.
+"""
+import asyncio
+import logging
+import re
+import time
+from datetime import datetime, timezone
+
+from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import BulkWriteError
+
+from config import Config
+from utils import norm_key
+
+log = logging.getLogger("db")
+
+GLOBAL = 0  # chat_id used for global filters
+LITE = {
+    "file_name": 1, "file_size": 1, "season": 1, "episode": 1, "quality": 1,
+    "language": 1, "year": 1, "title": 1, "air_date": 1, "file_type": 1,
+}
+
+
+def today():
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def build_query(words, flt):
+    q = {}
+    conds = [{"tokens": {"$regex": "^" + re.escape(w)}} for w in words[:8]]
+    if conds:
+        q["$and"] = conds
+    for k in ("season", "episode", "year", "quality", "air_date"):
+        if flt.get(k) is not None:
+            q[k] = flt[k]
+    if flt.get("language"):
+        q["language"] = {"$all": list(flt["language"])}
+    return q
+
+
+class Database:
+    def __init__(self):
+        self.clients = []
+        self.file_dbs = []
+        self.meta = None
+        self.features = dict(Config.DEFAULT_FEATURES)
+        self.banned_users, self.banned_chats, self.channels = set(), set(), set()
+        self.known_users, self.known_chats = set(), set()
+        self._fkw = {}
+        self._size_cache = {}
+        self._full = set()
+
+    # ------------------------------------------------------------------ setup
+    async def connect(self):
+        for uri in Config.DATABASE_URIS:
+            c = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=15000)
+            self.clients.append(c)
+            self.file_dbs.append(c[Config.DATABASE_NAME])
+        self.meta = self.file_dbs[0]
+        await self.meta.command("ping")
+        await asyncio.gather(*[self._file_indexes(d) for d in self.file_dbs])
+        m = self.meta
+        await m.deletes.create_index("when")
+        await m.verify.create_index("ts", expireAfterSeconds=86400)
+        await m.join_requests.create_index("ts", expireAfterSeconds=30 * 86400)
+        await m.filters.create_index("chat_id")
+        await m.users.create_index("premium_until", sparse=True)
+        await self.load_settings()
+        log.info("MongoDB connected: %d database(s)", len(self.file_dbs))
+
+    async def _file_indexes(self, d):
+        f = d.files
+        for key in ("tokens", "title_key", "chat_id", "language", "year", "quality", "air_date"):
+            await f.create_index(key)
+
+    async def load_settings(self):
+        doc = await self.meta.settings.find_one({"_id": "features"}) or {}
+        self.features = {**Config.DEFAULT_FEATURES, **doc.get("v", {})}
+        self.banned_users = {d["_id"] async for d in self.meta.banned_users.find({}, {"_id": 1})}
+        self.banned_chats = {d["_id"] async for d in self.meta.banned_chats.find({}, {"_id": 1})}
+        for ch in Config.FILE_CHANNELS:
+            await self.meta.channels.update_one({"_id": ch}, {"$setOnInsert": {"title": str(ch)}}, upsert=True)
+        self.channels = {d["_id"] async for d in self.meta.channels.find({}, {"_id": 1})}
+
+    # ------------------------------------------------------------------ feature flags
+    def on(self, key):
+        return bool(self.features.get(key, False))
+
+    async def set_feature(self, key, value):
+        self.features[key] = bool(value)
+        await self.meta.settings.update_one({"_id": "features"}, {"$set": {f"v.{key}": bool(value)}}, upsert=True)
+
+    # ------------------------------------------------------------------ users
+    async def touch_user(self, uid, name=""):
+        """True if the user is new."""
+        if uid in self.known_users:
+            return False
+        self.known_users.add(uid)
+        r = await self.meta.users.update_one(
+            {"_id": uid}, {"$setOnInsert": {"name": name, "joined": time.time()}}, upsert=True
+        )
+        return r.upserted_id is not None
+
+    async def get_user(self, uid):
+        return await self.meta.users.find_one({"_id": uid}) or {}
+
+    async def set_user(self, uid, **fields):
+        await self.meta.users.update_one({"_id": uid}, {"$set": fields}, upsert=True)
+
+    async def unset_user(self, uid, *fields):
+        await self.meta.users.update_one({"_id": uid}, {"$unset": {f: "" for f in fields}})
+
+    async def user_ids(self):
+        return [d["_id"] async for d in self.meta.users.find({}, {"_id": 1})]
+
+    async def user_rows(self):
+        return [d async for d in self.meta.users.find({}, {"name": 1, "premium_until": 1})]
+
+    async def remove_user(self, uid):
+        self.known_users.discard(uid)
+        await self.meta.users.delete_one({"_id": uid})
+
+    # ------------------------------------------------------------------ premium / limits / referral
+    @staticmethod
+    def is_premium(udoc):
+        return (udoc or {}).get("premium_until", 0) > time.time()
+
+    @staticmethod
+    def daily_count(udoc):
+        d = (udoc or {}).get("daily") or {}
+        return d.get("n", 0) if d.get("d") == today() else 0
+
+    async def bump_daily(self, uid, n=1):
+        r = await self.meta.users.update_one({"_id": uid, "daily.d": today()}, {"$inc": {"daily.n": n}})
+        if r.matched_count == 0:
+            await self.meta.users.update_one({"_id": uid}, {"$set": {"daily": {"d": today(), "n": n}}}, upsert=True)
+
+    async def add_premium(self, uid, days):
+        u = await self.get_user(uid)
+        base = max(u.get("premium_until", 0), time.time())
+        until = base + days * 86400
+        await self.set_user(uid, premium_until=until)
+        return until
+
+    async def remove_premium(self, uid):
+        await self.unset_user(uid, "premium_until")
+
+    async def premium_users(self):
+        return [d async for d in self.meta.users.find({"premium_until": {"$gt": time.time()}})]
+
+    async def register_referral(self, ref_id, new_id):
+        """Returns (total_referrals, reward_days_granted)."""
+        if ref_id == new_id or not await self.meta.users.find_one({"_id": ref_id}, {"_id": 1}):
+            return 0, 0
+        await self.set_user(new_id, ref_by=ref_id)
+        r = await self.meta.users.find_one_and_update(
+            {"_id": ref_id}, {"$inc": {"refs": 1}}, return_document=True
+        )
+        count = r.get("refs", 1)
+        reward = 0
+        if Config.REFERRAL_TARGET > 0 and count % Config.REFERRAL_TARGET == 0:
+            reward = Config.REFERRAL_REWARD_DAYS
+            await self.add_premium(ref_id, reward)
+        return count, reward
+
+    # ------------------------------------------------------------------ chats
+    async def touch_chat(self, cid, title="", ctype=""):
+        if cid in self.known_chats:
+            return False
+        self.known_chats.add(cid)
+        r = await self.meta.chats.update_one(
+            {"_id": cid}, {"$set": {"title": title, "type": ctype}, "$setOnInsert": {"added": time.time()}}, upsert=True
+        )
+        return r.upserted_id is not None
+
+    async def remove_chat(self, cid):
+        self.known_chats.discard(cid)
+        await self.meta.chats.delete_one({"_id": cid})
+
+    async def chat_ids(self):
+        return [d["_id"] async for d in self.meta.chats.find({}, {"_id": 1})]
+
+    async def chat_rows(self):
+        return [d async for d in self.meta.chats.find({})]
+
+    # ------------------------------------------------------------------ bans
+    async def ban_user(self, uid, reason=""):
+        self.banned_users.add(uid)
+        await self.meta.banned_users.update_one({"_id": uid}, {"$set": {"reason": reason, "ts": time.time()}}, upsert=True)
+
+    async def unban_user(self, uid):
+        self.banned_users.discard(uid)
+        return (await self.meta.banned_users.delete_one({"_id": uid})).deleted_count > 0
+
+    async def ban_chat(self, cid, reason=""):
+        self.banned_chats.add(cid)
+        await self.meta.banned_chats.update_one({"_id": cid}, {"$set": {"reason": reason, "ts": time.time()}}, upsert=True)
+
+    async def unban_chat(self, cid):
+        self.banned_chats.discard(cid)
+        return (await self.meta.banned_chats.delete_one({"_id": cid})).deleted_count > 0
+
+    # ------------------------------------------------------------------ manual filters (chat_id 0 = global)
+    async def _kws(self, chat_id):
+        if chat_id not in self._fkw:
+            kws = [d["kw"] async for d in self.meta.filters.find({"chat_id": chat_id}, {"kw": 1})]
+            self._fkw[chat_id] = sorted(kws, key=len, reverse=True)
+        return self._fkw[chat_id]
+
+    async def add_filter(self, chat_id, kw, data):
+        await self.meta.filters.update_one(
+            {"_id": f"{chat_id}:{kw}"}, {"$set": {"chat_id": chat_id, "kw": kw, **data}}, upsert=True
+        )
+        self._fkw.pop(chat_id, None)
+
+    async def del_filter(self, chat_id, kw):
+        r = await self.meta.filters.delete_one({"_id": f"{chat_id}:{kw}"})
+        self._fkw.pop(chat_id, None)
+        return r.deleted_count > 0
+
+    async def clear_filters(self, chat_id):
+        await self.meta.filters.delete_many({"chat_id": chat_id})
+        self._fkw.pop(chat_id, None)
+
+    async def list_filters(self, chat_id):
+        return await self._kws(chat_id)
+
+    async def find_filter(self, chat_id, text):
+        low = (text or "").lower()
+        for cid in (chat_id, GLOBAL):
+            for kw in await self._kws(cid):
+                if re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", low):
+                    return await self.meta.filters.find_one({"_id": f"{cid}:{kw}"})
+        return None
+
+    # ------------------------------------------------------------------ force-sub, join requests, channels
+    async def fsub_chats(self):
+        doc = await self.meta.settings.find_one({"_id": "fsub"}) or {}
+        return list(dict.fromkeys(Config.FORCE_SUB_CHANNELS + doc.get("chats", [])))
+
+    async def add_fsub(self, cid):
+        await self.meta.settings.update_one({"_id": "fsub"}, {"$addToSet": {"chats": cid}}, upsert=True)
+
+    async def del_fsub(self, cid):
+        await self.meta.settings.update_one({"_id": "fsub"}, {"$pull": {"chats": cid}}, upsert=True)
+
+    async def add_join_request(self, uid, cid):
+        await self.meta.join_requests.update_one({"_id": f"{uid}:{cid}"}, {"$set": {"ts": datetime.now(timezone.utc)}}, upsert=True)
+
+    async def has_join_request(self, uid, cid):
+        return bool(await self.meta.join_requests.find_one({"_id": f"{uid}:{cid}"}, {"_id": 1}))
+
+    async def add_channel(self, cid, title=""):
+        self.channels.add(cid)
+        await self.meta.channels.update_one({"_id": cid}, {"$set": {"title": title}}, upsert=True)
+
+    async def del_channel(self, cid):
+        self.channels.discard(cid)
+        return (await self.meta.channels.delete_one({"_id": cid})).deleted_count > 0
+
+    async def list_channels(self):
+        return [d async for d in self.meta.channels.find({})]
+
+    # ------------------------------------------------------------------ clones
+    async def add_clone(self, bot_id, token, username, owner):
+        await self.meta.clones.update_one(
+            {"_id": bot_id}, {"$set": {"token": token, "username": username, "owner": owner, "ts": time.time()}}, upsert=True
+        )
+
+    async def del_clone(self, bot_id):
+        return (await self.meta.clones.delete_one({"_id": bot_id})).deleted_count > 0
+
+    async def list_clones(self, owner=None):
+        q = {"owner": owner} if owner else {}
+        return [d async for d in self.meta.clones.find(q)]
+
+    # ------------------------------------------------------------------ verification tokens
+    async def save_token(self, token, uid, payload=""):
+        await self.meta.verify.insert_one({"_id": token, "uid": uid, "ts": time.time(), "payload": payload})
+
+    async def pop_token(self, token):
+        return await self.meta.verify.find_one_and_delete({"_id": token})
+
+    # ------------------------------------------------------------------ scheduled deletes
+    async def schedule_delete(self, bot_id, chat_id, msg_id, when):
+        await self.meta.deletes.insert_one({"bot": bot_id, "chat": chat_id, "msg": msg_id, "when": when})
+
+    async def due_deletes(self, limit=200):
+        return await self.meta.deletes.find({"when": {"$lte": time.time()}}).limit(limit).to_list(limit)
+
+    async def remove_deletes(self, ids):
+        if ids:
+            await self.meta.deletes.delete_many({"_id": {"$in": ids}})
+
+    # ------------------------------------------------------------------ files
+    async def _size_mb(self, i):
+        ts, val = self._size_cache.get(i, (0, 0))
+        if time.time() - ts < 60:
+            return val
+        try:
+            st = await self.file_dbs[i].command("dbstats")
+            val = (st.get("storageSize", 0) + st.get("indexSize", 0)) / 1048576
+        except Exception as e:
+            log.warning("dbstats failed on db %d: %s", i, e)
+        self._size_cache[i] = (time.time(), val)
+        return val
+
+    async def active_db(self):
+        if not self.on("multi_db") or len(self.file_dbs) == 1:
+            return 0
+        for i in range(len(self.file_dbs)):
+            if i in self._full:
+                continue
+            if await self._size_mb(i) < Config.DB_SIZE_LIMIT_MB:
+                return i
+        return len(self.file_dbs) - 1
+
+    async def save_files(self, docs):
+        """Returns (inserted, duplicates, errors)."""
+        if not docs:
+            return 0, 0, 0
+        idx = await self.active_db()
+        ids = [d["_id"] for d in docs]
+        existing = set()
+        for i, d in enumerate(self.file_dbs):
+            if i != idx:
+                existing.update([x["_id"] async for x in d.files.find({"_id": {"$in": ids}}, {"_id": 1})])
+        fresh = [d for d in docs if d["_id"] not in existing]
+        dup, ins, errs = len(docs) - len(fresh), 0, 0
+        if fresh:
+            try:
+                ins = len((await self.file_dbs[idx].files.insert_many(fresh, ordered=False)).inserted_ids)
+            except BulkWriteError as e:
+                det = e.details or {}
+                ins = det.get("nInserted", 0)
+                for w in det.get("writeErrors", []):
+                    if w.get("code") == 11000:
+                        dup += 1
+                    else:
+                        errs += 1
+                        if "quota" in str(w.get("errmsg", "")).lower() or w.get("code") == 8000:
+                            self._full.add(idx)
+                            log.error("database %d is full", idx)
+        return ins, dup, errs
+
+    async def get_file(self, uid):
+        for d in self.file_dbs:
+            doc = await d.files.find_one({"_id": uid})
+            if doc:
+                return doc
+        return None
+
+    async def set_bin_id(self, uid, bin_id):
+        await asyncio.gather(*[d.files.update_one({"_id": uid}, {"$set": {"bin_id": bin_id}}) for d in self.file_dbs])
+
+    async def search(self, words, flt, limit=None):
+        limit = limit or Config.MAX_RESULTS
+        if not words and not flt:
+            return []
+        q = build_query(words, flt)
+
+        async def one(d):
+            return await d.files.find(q, LITE).limit(limit).to_list(limit)
+
+        parts = await asyncio.gather(*[one(d) for d in self.file_dbs])
+        return [x for p in parts for x in p][:limit]
+
+    async def count_query(self, words, flt):
+        q = build_query(words, flt)
+        return sum(await asyncio.gather(*[d.files.count_documents(q) for d in self.file_dbs]))
+
+    async def delete_query(self, words, flt):
+        q = build_query(words, flt)
+        rs = await asyncio.gather(*[d.files.delete_many(q) for d in self.file_dbs])
+        return sum(r.deleted_count for r in rs)
+
+    async def delete_ids(self, uids):
+        rs = await asyncio.gather(*[d.files.delete_many({"_id": {"$in": list(uids)}}) for d in self.file_dbs])
+        return sum(r.deleted_count for r in rs)
+
+    async def delete_channel(self, chat_id):
+        rs = await asyncio.gather(*[d.files.delete_many({"chat_id": chat_id}) for d in self.file_dbs])
+        return sum(r.deleted_count for r in rs)
+
+    async def delete_all(self):
+        rs = await asyncio.gather(*[d.files.delete_many({}) for d in self.file_dbs])
+        return sum(r.deleted_count for r in rs)
+
+    async def count_files(self):
+        return sum(await asyncio.gather(*[d.files.estimated_document_count() for d in self.file_dbs]))
+
+    async def all_titles(self):
+        """{normalised_title: display_title} over every database (for spell check)."""
+        out = {}
+
+        async def one(d):
+            pipe = [
+                {"$match": {"title_key": {"$ne": ""}}},
+                {"$group": {"_id": "$title_key", "t": {"$first": "$title"}}},
+            ]
+            async for r in d.files.aggregate(pipe, allowDiskUse=True):
+                out.setdefault(r["_id"], r["t"])
+
+        await asyncio.gather(*[one(d) for d in self.file_dbs])
+        return out
+
+    async def stats(self):
+        users, chats, files = await asyncio.gather(
+            self.meta.users.estimated_document_count(),
+            self.meta.chats.estimated_document_count(),
+            self.count_files(),
+        )
+        per = []
+        for i, d in enumerate(self.file_dbs):
+            per.append((i + 1, await d.files.estimated_document_count(), await self._size_mb(i)))
+        premium = await self.meta.users.count_documents({"premium_until": {"$gt": time.time()}})
+        return {
+            "users": users, "chats": chats, "files": files, "per_db": per, "premium": premium,
+            "banned_users": len(self.banned_users), "banned_chats": len(self.banned_chats),
+            "channels": len(self.channels),
+            "clones": await self.meta.clones.estimated_document_count(),
+        }

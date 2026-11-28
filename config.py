@@ -1,0 +1,149 @@
+"""Central configuration.
+
+Everything is read from environment variables (or a local .env file).
+Feature switches here are only the *defaults*; admins change them live from
+the /settings menu and the choice is stored in MongoDB.
+"""
+import hashlib
+import os
+import re
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # .env support is optional
+    pass
+
+
+def _s(name, default=""):
+    return os.environ.get(name, default).strip()
+
+
+def _i(name, default=0):
+    try:
+        return int(_s(name) or default)
+    except ValueError:
+        return default
+
+
+def _b(name, default=False):
+    v = _s(name)
+    if not v:
+        return default
+    return v.lower() in {"1", "true", "yes", "on", "y"}
+
+
+def _ints(name):
+    out = []
+    for part in re.split(r"[,\s]+", _s(name)):
+        if part.lstrip("-").isdigit():
+            out.append(int(part))
+    return out
+
+
+# (key, label, default) -- order = order in the settings menu
+FEATURES = [
+    ("group_search", "Group search", True),
+    ("pm_search", "PM search", True),
+    ("spell_check", "Spell check", True),
+    ("stream", "Stream / download links", False),
+    ("rename", "File rename", True),
+    ("clone", "Clone bot creation", False),
+    ("multi_db", "Multiple database", False),
+    ("premium", "Premium plans", False),
+    ("referral", "Referral premium", False),
+    ("force_sub", "Force subscribe", False),
+    ("join_request", "Request-to-join approval", False),
+    ("auto_approve", "Auto-approve join requests", False),
+    ("shortener", "URL shortener", False),
+    ("token_verify", "Token verification", False),
+    ("auto_delete_pm", "Auto delete in PM", True),
+]
+
+
+class Config:
+    # ---- Telegram
+    API_ID = _i("API_ID")
+    API_HASH = _s("API_HASH")
+    BOT_TOKEN = _s("BOT_TOKEN")
+    ADMINS = set(_ints("ADMINS"))
+    WORKERS = _i("WORKERS", 16)
+    IN_MEMORY = _b("SESSION_IN_MEMORY", True)  # True = no session file (good for Heroku/Render)
+
+    # ---- MongoDB (primary + optional overflow databases)
+    DATABASE_URIS = [
+        u
+        for u in (
+            _s("DATABASE_URI"),
+            _s("DATABASE_URI2"),
+            _s("DATABASE_URI3"),
+            _s("DATABASE_URI4"),
+            _s("DATABASE_URI5"),
+        )
+        if u
+    ]
+    DATABASE_NAME = _s("DATABASE_NAME", "tvserial_bot")
+    DB_SIZE_LIMIT_MB = _i("DB_SIZE_LIMIT_MB", 450)  # switch to next DB after this (Atlas free = 512)
+
+    # ---- Channels (numeric ids like -1001234567890)
+    FILE_CHANNELS = _ints("FILE_CHANNELS")
+    LOG_CHANNEL = _i("LOG_CHANNEL")
+    BIN_CHANNEL = _i("BIN_CHANNEL")  # private channel used for stream/download links
+    FORCE_SUB_CHANNELS = _ints("FORCE_SUB_CHANNELS")
+
+    # ---- Web server (stream/download + health check)
+    URL = _s("URL").rstrip("/")  # public base url, e.g. https://mybot.onrender.com
+    PORT = _i("PORT", 8080)
+    SECRET_KEY = _s("SECRET_KEY") or hashlib.sha256(_s("BOT_TOKEN").encode()).hexdigest()
+
+    # ---- Search behaviour
+    PER_PAGE = _i("PER_PAGE", 10)
+    MAX_SESSIONS = _i("MAX_SESSIONS", 300)  # search result sessions kept in RAM (lower on small hosts)
+    MAX_RESULTS = _i("MAX_RESULTS", 500)  # cap per query, keeps 1 lakh+ DB fast
+    SPELL_LIMIT = _i("SPELL_LIMIT", 5)
+
+    # ---- Shortener + verification
+    SHORTENER_URL = _s("SHORTENER_URL")  # e.g. shrinkme.io
+    SHORTENER_API = _s("SHORTENER_API")
+    VERIFY_HOURS = _i("VERIFY_HOURS", 12)
+    VERIFY_MIN_SECONDS = _i("VERIFY_MIN_SECONDS", 15)  # faster than this = bypass
+    VERIFY_TUTORIAL = _s("VERIFY_TUTORIAL")
+
+    # ---- Premium / referral
+    FREE_DAILY_LIMIT = _i("FREE_DAILY_LIMIT", 10)  # files per day for free users (0 = unlimited)
+    PLANS = [("1 Week", 7, "Rs 29"), ("1 Month", 30, "Rs 79"), ("3 Months", 90, "Rs 199")]
+    PAYMENT_INFO = _s("PAYMENT_INFO", "Contact the admin to buy a plan.")
+    REFERRAL_TARGET = _i("REFERRAL_TARGET", 5)  # invites needed
+    REFERRAL_REWARD_DAYS = _i("REFERRAL_REWARD_DAYS", 7)
+
+    # ---- Misc
+    AUTO_DELETE_SECONDS = _i("AUTO_DELETE_SECONDS", 600)  # private chat delivery
+    MAX_RENAME_SIZE_MB = _i("MAX_RENAME_SIZE_MB", 1000)
+    MAX_CONCURRENT_RENAMES = _i("MAX_CONCURRENT_RENAMES", 2)
+    MAX_CLONES_PER_USER = _i("MAX_CLONES_PER_USER", 1)
+    SUPPORT_CHAT = _s("SUPPORT_CHAT")  # https://t.me/....
+    UPDATES_CHANNEL = _s("UPDATES_CHANNEL")
+    FILE_CAPTION = _s(
+        "FILE_CAPTION",
+        "<b>{file_name}</b>\n\n📦 Size: {file_size}",
+    ).replace("\\n", "\n")
+
+    DEFAULT_FEATURES = {
+        key: _b(f"FEATURE_{key.upper()}", default) for key, _label, default in FEATURES
+    }
+
+    @classmethod
+    def missing(cls):
+        miss = []
+        if not cls.API_ID:
+            miss.append("API_ID")
+        if not cls.API_HASH:
+            miss.append("API_HASH")
+        if not cls.BOT_TOKEN:
+            miss.append("BOT_TOKEN")
+        if not cls.ADMINS:
+            miss.append("ADMINS")
+        if not cls.DATABASE_URIS:
+            miss.append("DATABASE_URI")
+        return miss

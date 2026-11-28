@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: tvserial-autofilter-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - {key: API_ID, sync: false}
+      - {key: API_HASH, sync: false}
+      - {key: BOT_TOKEN, sync: false}
+      - {key: ADMINS, sync: false}
+      - {key: DATABASE_URI, sync: false}
+      - {key: FILE_CHANNELS, sync: false}
+      - {key: LOG_CHANNEL, sync: false}
+      - {key: BIN_CHANNEL, sync: false}
+      - {key: URL, sync: false}
+      - {key: SECRET_KEY, generateValue: true}
+      - {key: WORKERS, value: "8"}
+      - {key: MAX_RESULTS, value: "300"}
+      - {key: MAX_SESSIONS, value: "200"}
+      - {key: MAX_RENAME_SIZE_MB, value: "300"}

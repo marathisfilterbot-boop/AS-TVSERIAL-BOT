@@ -1,0 +1,196 @@
+"""Search handlers: groups, private chat, result buttons, filters, spell-check suggestions."""
+import logging
+
+from pyrogram import Client, filters
+from pyrogram.errors import MessageNotModified
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+
+import core
+from config import Config
+from core import db, deliver, mention, not_banned, sessions, spell, cooling
+from searchlib import FACETS, facet_values, page_uids, render, run_search
+
+log = logging.getLogger("search")
+NOT_CMD = ~filters.regex(r"^[/!.]")
+
+
+# --------------------------------------------------------------------------- manual / global filters
+async def try_filter(client, m):
+    f = await db.find_filter(m.chat.id, m.text or "")
+    if not f:
+        return False
+    text, fid = f.get("text") or "", f.get("file_id")
+    try:
+        if fid:
+            await client.send_cached_media(m.chat.id, fid, caption=text or None, reply_to_message_id=m.id)
+        elif text:
+            await m.reply(text, quote=True)
+        else:
+            return False
+    except Exception:
+        if text:
+            await m.reply(text, quote=True)
+    return True
+
+
+# --------------------------------------------------------------------------- message handlers
+@Client.on_message(filters.text & filters.group & NOT_CMD & not_banned)
+async def group_search(client, m):
+    if not m.from_user or m.from_user.is_bot or m.via_bot:
+        return
+    if m.chat.id in db.banned_chats:
+        try:
+            await client.leave_chat(m.chat.id)
+        except Exception:
+            pass
+        return
+    if await db.touch_chat(m.chat.id, m.chat.title or "", str(m.chat.type)):
+        await core.log_ch(f"➕ New group: <b>{m.chat.title}</b> (<code>{m.chat.id}</code>)")
+    text = m.text.strip()
+    if await try_filter(client, m):
+        return
+    if not db.on("group_search"):
+        return
+    low = text.lower()
+    if not (2 <= len(text) <= 100) or len(text.split()) > 8 or "http" in low or "t.me" in low:
+        return
+    if cooling(m.from_user.id):
+        return
+    await run_search(client, text, m.from_user, m, group=True, who=mention(m.from_user))
+
+
+@Client.on_message(filters.text & filters.private & NOT_CMD & not_banned)
+async def pm_search(client, m):
+    user = m.from_user
+    if await db.touch_user(user.id, user.first_name):
+        await core.log_ch(f"👤 New user: {mention(user)} (<code>{user.id}</code>)")
+    if await try_filter(client, m):
+        return
+    if not db.on("pm_search"):
+        rows = [[Btn("👥 Search in our group", url=Config.SUPPORT_CHAT)]] if Config.SUPPORT_CHAT else None
+        return await m.reply(
+            "🔕 Searching in private chat is turned off.\nPlease search in the group.",
+            reply_markup=Markup(rows) if rows else None,
+        )
+    if not await core.send_force_sub(client, user.id, ""):
+        return
+    if cooling(user.id):
+        return
+    await run_search(client, m.text.strip(), user, m, group=False, who=mention(user))
+
+
+# --------------------------------------------------------------------------- callbacks
+
+
+async def _auth(cb, sid):
+    s = sessions.get(sid)
+    if not s:
+        await cb.answer("⌛ This search expired — please search again.", show_alert=True)
+        return None
+    if cb.from_user.id != s["uid"]:
+        await cb.answer("This is not your search. Send your own request 🙂", show_alert=True)
+        return None
+    return s
+
+
+async def _edit(cb, text, markup):
+    try:
+        await cb.message.edit_text(text, reply_markup=markup)
+    except MessageNotModified:
+        pass
+
+
+@Client.on_callback_query(filters.regex(r"^pg#"))
+async def on_page(client, cb):
+    _, sid, page = cb.data.split("#")
+    s = await _auth(cb, sid)
+    if not s:
+        return
+    s["page"] = int(page)
+    await _edit(cb, *render(s, sid, client, s["group"]))
+    await cb.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^fk#"))
+async def on_facet(client, cb):
+    _, sid, kind = cb.data.split("#")
+    s = await _auth(cb, sid)
+    if not s:
+        return
+    label = dict(FACETS)[kind]
+    vals = facet_values(s, kind)
+    btns = [Btn(v, callback_data=f"fv#{sid}#{kind}#{v}") for v in vals[:45]]
+    rows = [btns[i:i + 3] for i in range(0, len(btns), 3)]
+    rows.append([Btn("⬅️ Back", callback_data=f"pg#{sid}#{s['page']}")])
+    await _edit(cb, f"{label} — choose one:", Markup(rows))
+    await cb.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^fv#"))
+async def on_facet_value(client, cb):
+    _, sid, kind, val = cb.data.split("#", 3)
+    s = await _auth(cb, sid)
+    if not s:
+        return
+    s["f"][kind] = val
+    s["page"] = 0
+    await _edit(cb, *render(s, sid, client, s["group"]))
+    await cb.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^fr#"))
+async def on_reset(client, cb):
+    sid = cb.data.split("#")[1]
+    s = await _auth(cb, sid)
+    if not s:
+        return
+    s["f"], s["page"] = {}, 0
+    await _edit(cb, *render(s, sid, client, s["group"]))
+    await cb.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^gf#"))
+async def on_get_file(client, cb):
+    uid = cb.data.split("#", 1)[1]
+    if cb.from_user.id in db.banned_users:
+        return await cb.answer("You are banned.", show_alert=True)
+    await cb.answer("📤 Sending…")
+    await deliver(client, cb.from_user, [uid], retry_payload=f"f_{uid}")
+
+
+@Client.on_callback_query(filters.regex(r"^sa#"))
+async def on_send_all(client, cb):
+    _, sid, page = cb.data.split("#")
+    s = await _auth(cb, sid)
+    if not s:
+        return
+    await cb.answer("📤 Sending…")
+    await deliver(client, cb.from_user, page_uids(s, int(page)), retry_payload="")
+
+
+@Client.on_callback_query(filters.regex(r"^sp#"))
+async def on_spell(client, cb):
+    item = spell.get(cb.data.split("#")[1])
+    if not item:
+        return await cb.answer("⌛ Expired — search again.", show_alert=True)
+    owner, title = item
+    if cb.from_user.id != owner:
+        return await cb.answer("This is not your search.", show_alert=True)
+    await cb.answer()
+    await run_search(
+        client, title, cb.from_user, cb.message,
+        group=cb.message.chat.type.name != "PRIVATE", who=mention(cb.from_user), edit=True,
+    )
+
+
+@Client.on_callback_query(filters.regex(r"^close$"))
+async def on_close(client, cb):
+    try:
+        await cb.message.delete()
+    except Exception:
+        await cb.answer("Cannot delete this message.")
+
+
+@Client.on_callback_query(filters.regex(r"^noop$"))
+async def on_noop(client, cb):
+    await cb.answer()

@@ -1,0 +1,17 @@
+{
+  "name": "TV Serial AutoFilter Bot",
+  "description": "Telegram auto filter bot for TV serial file channels and groups",
+  "keywords": ["telegram", "autofilter", "tv-serial", "pyrogram"],
+  "stack": "container",
+  "env": {
+    "API_ID": {"description": "From my.telegram.org"},
+    "API_HASH": {"description": "From my.telegram.org"},
+    "BOT_TOKEN": {"description": "From @BotFather"},
+    "ADMINS": {"description": "Admin user ids (space separated)"},
+    "DATABASE_URI": {"description": "MongoDB connection string"},
+    "FILE_CHANNELS": {"description": "File channel ids", "required": false},
+    "LOG_CHANNEL": {"description": "Log channel id", "required": false},
+    "URL": {"description": "https://<app-name>.herokuapp.com", "required": false},
+    "SECRET_KEY": {"description": "Long random string", "generator": "secret"}
+  }
+}
