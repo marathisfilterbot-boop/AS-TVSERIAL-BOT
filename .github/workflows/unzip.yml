@@ -1,0 +1,21 @@
+name: Unzip project
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip and move files
+        run: |
+          unzip -q *.zip
+          cp -a tvserial-autofilter-bot/. .
+          rm -rf tvserial-autofilter-bot *.zip
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Add project files"
+          git push
