@@ -32,7 +32,13 @@ def today():
 
 def build_query(words, flt):
     q = {}
-    conds = [{"tokens": {"$regex": "^" + re.escape(w)}} for w in words[:8]]
+    conds = []
+    for w in words[:8]:
+        if w.isdigit() and len(w) <= 4:
+            # a bare number may be an episode number ("anupama 172" -> S01E172 / Ep 172 / 172)
+            conds.append({"$or": [{"tokens": w}, {"episode": int(w)}]})
+        else:
+            conds.append({"tokens": {"$regex": "^" + re.escape(w)}})
     if conds:
         q["$and"] = conds
     for k in ("season", "episode", "year", "quality", "air_date"):
@@ -75,7 +81,7 @@ class Database:
 
     async def _file_indexes(self, d):
         f = d.files
-        for key in ("tokens", "title_key", "chat_id", "language", "year", "quality", "air_date"):
+        for key in ("tokens", "title_key", "chat_id", "language", "year", "quality", "air_date", "episode"):
             await f.create_index(key)
 
     async def load_settings(self):
