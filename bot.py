@@ -8,6 +8,7 @@ import sys
 
 from aiohttp import web
 from pyrogram import Client, enums, idle
+from pyrogram.errors import FloodWait
 
 import clones
 import commands
@@ -45,15 +46,27 @@ async def main():
         plugins=dict(root="plugins"),
         parse_mode=enums.ParseMode.HTML,
     )
-    await client.start()
+    # open the web port first, so Render/Koyeb health checks pass while we wait out a Telegram FloodWait
+    runner = web.AppRunner(make_app())
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", Config.PORT).start()
+
+    while True:
+        try:
+            await client.start()
+            break
+        except FloodWait as e:
+            wait = int(e.value) + 5
+            log.warning("Telegram FloodWait at login: sleeping %ss, then retrying", wait)
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            await asyncio.sleep(wait)
     core.state["main"] = client
     core.clients[client.me.id] = client
     log.info("started @%s", client.me.username)
     await commands.set_commands(client)
-
-    runner = web.AppRunner(make_app())
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", Config.PORT).start()
 
     await clones.load_all()
     tasks = [asyncio.create_task(core.delete_loop()), asyncio.create_task(core.title_loop())]
