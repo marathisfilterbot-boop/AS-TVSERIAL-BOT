@@ -50,7 +50,6 @@ FEATURES = [
     ("poster", "Serial poster in results", True),
     ("poster_file", "Poster cover with files", True),
     ("stream", "Stream / download links", False),
-    ("rename", "File rename", True),
     ("clone", "Clone bot creation", False),
     ("multi_db", "Multiple database", False),
     ("premium", "Premium plans", False),
@@ -93,6 +92,9 @@ class Config:
     LOG_CHANNEL = _i("LOG_CHANNEL")
     BIN_CHANNEL = _i("BIN_CHANNEL")  # private channel used for stream/download links
     FORCE_SUB_CHANNELS = _ints("FORCE_SUB_CHANNELS")
+
+    # ---- Groups where the bot is allowed to work (comma separated ids)
+    ALLOWED_GROUPS = set(_ints("ALLOWED_GROUPS"))
 
     # ---- Web server (stream/download + health check)
     URL = _s("URL").rstrip("/")  # public base url, e.g. https://mybot.onrender.com

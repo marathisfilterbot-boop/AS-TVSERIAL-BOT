@@ -80,7 +80,7 @@ class _Safe(dict):
 
 
 def make_caption(doc, udoc=None):
-    tpl = (udoc or {}).get("caption") or Config.FILE_CAPTION
+    tpl = Config.FILE_CAPTION
     langs = doc.get("language") or []
     data = _Safe(
         file_name=esc(doc.get("file_name", "")),

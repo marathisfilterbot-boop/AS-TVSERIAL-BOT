@@ -46,7 +46,6 @@ def welcome_text(user):
 
 def main_markup(client):
     rows = [
-        [Btn("🔰 Add me to your group 🔰", url=f"https://t.me/{client.me.username}?startgroup=true")],
         [Btn("Help 📢", callback_data="wl#help"), Btn("About 📖", callback_data="wl#about")],
         [Btn("Top Searching ⭐", callback_data="wl#top"), Btn("Upgrade 🎟", callback_data="wl#upgrade")],
     ]

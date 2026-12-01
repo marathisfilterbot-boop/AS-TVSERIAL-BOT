@@ -20,13 +20,6 @@ USER = [
     ("plans", "Premium plans"),
     ("myplan", "Your current plan"),
     ("refer", "Refer friends"),
-    ("rename", "Rename a file (reply to it)"),
-    ("setcaption", "Set custom caption"),
-    ("viewcaption", "View your caption"),
-    ("delcaption", "Delete your caption"),
-    ("setthumb", "Set thumbnail (reply to a photo)"),
-    ("viewthumb", "View your thumbnail"),
-    ("delthumb", "Delete your thumbnail"),
     ("id", "Show chat ID and your ID"),
 ]
 CLONE = [  # main bot only
