@@ -12,13 +12,10 @@ from searchlib import page_uids
 
 HELP = (
     "<b>How to use</b>\n"
-    "• Send a serial name in a group where I am added, or here in PM.\n"
+    "• Send a serial name in our group, or here in PM.\n"
     "• Add season / episode / quality / year / language to the name: <code>s02e10 1080p marathi</code>.\n"
     "• Use the filter buttons under the results to pick Language, Season, Episode, Quality or Year.\n\n"
     "<b>Your commands</b>\n"
-    "/setcaption · /delcaption · /viewcaption — custom file caption\n"
-    "/setthumb · /delthumb · /viewthumb — thumbnail for renamed files\n"
-    "/rename new name — reply to a file to rename it\n"
     "/plans · /myplan · /refer — premium\n"
     "/clone token — make your own bot\n"
     "/topsearch — top searched serials"
