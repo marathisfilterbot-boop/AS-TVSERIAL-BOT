@@ -3,6 +3,7 @@ import logging
 
 from pyrogram import Client, enums
 
+import commands
 import core
 from config import Config
 
@@ -30,6 +31,7 @@ async def start_clone(token):
     c = _make(token, bot_id)
     await c.start()
     core.clients[c.me.id] = c
+    await commands.set_commands(c, is_main=False)
     return c
 
 

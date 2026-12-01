@@ -78,6 +78,7 @@ class Database:
         await m.join_requests.create_index("ts", expireAfterSeconds=30 * 86400)
         await m.filters.create_index("chat_id")
         await m.users.create_index("premium_until", sparse=True)
+        await m.searches.create_index("n")
         await self.load_settings()
         log.info("MongoDB connected: %d database(s)", len(self.file_dbs))
 
@@ -176,6 +177,15 @@ class Database:
             reward = Config.REFERRAL_REWARD_DAYS
             await self.add_premium(ref_id, reward)
         return count, reward
+
+    # ------------------------------------------------------------------ top searches
+    async def record_search(self, query):
+        key = " ".join(query.lower().split())[:50]
+        if key:
+            await self.meta.searches.update_one({"_id": key}, {"$inc": {"n": 1}}, upsert=True)
+
+    async def top_searches(self, limit=10):
+        return await self.meta.searches.find({}).sort("n", -1).limit(limit).to_list(limit)
 
     # ------------------------------------------------------------------ chats
     async def touch_chat(self, cid, title="", ctype=""):

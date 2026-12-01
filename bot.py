@@ -10,6 +10,7 @@ from aiohttp import web
 from pyrogram import Client, enums, idle
 
 import clones
+import commands
 import core
 from config import Config
 from web import make_app
@@ -48,6 +49,7 @@ async def main():
     core.state["main"] = client
     core.clients[client.me.id] = client
     log.info("started @%s", client.me.username)
+    await commands.set_commands(client)
 
     runner = web.AppRunner(make_app())
     await runner.setup()

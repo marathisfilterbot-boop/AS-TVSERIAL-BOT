@@ -1,4 +1,5 @@
 """Search sessions, result rendering, facets (language/season/episode/quality/year) and spell check."""
+import logging
 import secrets
 import time
 from collections import Counter
@@ -14,6 +15,8 @@ FACETS = [
     ("language", "🌐 Language"), ("season", "📺 Season"), ("episode", "🎞 Episode"),
     ("quality", "💿 Quality"), ("year", "📅 Year"),
 ]
+
+log = logging.getLogger("searchlib")
 
 
 def sort_key(d):
@@ -147,6 +150,11 @@ async def run_search(client, query, user, target, *, group, who, edit=False):
     if not results:
         await _no_results(client, query, words, user, target, group, edit)
         return False
+    if words:  # only searches that found files count for "Top Searching"
+        try:
+            await db.record_search(" ".join(words))
+        except Exception:
+            log.warning("could not record search", exc_info=True)
     results.sort(key=sort_key)
     sid = secrets.token_hex(4)
     pid = None
