@@ -143,6 +143,36 @@ _LEAD_BRACKET = re.compile(r"^\s*(?:[\[\(\{][^\]\)\}]*[\]\)\}]\s*)+")
 STOP = {"serial", "series", "episode", "episodes", "download", "watch", "online", "free", "full", "hd", "tv", "show"}
 
 
+# --------------------------------------------------------------------------- caption / file-name format
+HANDLE = "@As_Official_0"
+SIGN = "-𝐴𝑁𝑆𝐻𝑈𝐿"  # -𝐴𝑁𝑆𝐻𝑈𝐿 (math italic)
+_OLD_HANDLE = re.compile(r"@As_Official_(?:Channel|\d+)", re.I)
+_ANY_HANDLE = re.compile(r"@\w+(?=[\s]|$)")
+_LEAD_JUNK = re.compile(r"^[\s_\-.]+")
+
+
+def format_name(name):
+    """Any file name -> '@As_Official_0\n<clean name>-𝐴𝑁𝑆𝐻𝑈𝐿.mkv'.
+
+    * old handles (@As_Official_001, @As_Official_Channel ...) are replaced by @As_Official_0
+    * '_' becomes a space; no '_' '-' '.' is left at the start of the name
+    * the signature is added only if ANSHUL (plain or italic) is not already somewhere in the name
+    """
+    name = (name or "").strip()
+    m = EXT.search(name)
+    ext = m.group(0) if m else ""
+    base = name[: m.start()] if m else name
+    base = _OLD_HANDLE.sub(" ", base)
+    base = _ANY_HANDLE.sub(" ", base)
+    base = base.replace("_", " ")
+    base = re.sub(r"\s+", " ", base).strip()
+    base = _LEAD_JUNK.sub("", base).strip()
+    has_sign = "ANSHUL" in unicodedata.normalize("NFKC", base).upper()
+    if not has_sign:
+        base = base.rstrip(" -_.") + SIGN
+    return f"{HANDLE}\n{base}{ext or '.mkv'}"
+
+
 def _pre(name):
     name = EXT.sub("", name or "")
     name = _URL.sub(" ", name)

@@ -12,7 +12,7 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 
 from config import Config
 from database import Database
-from utils import TTLDict, esc, humanbytes, shorten, sign, titles_cache
+from utils import TTLDict, esc, format_name, humanbytes, shorten, sign, titles_cache
 
 log = logging.getLogger("core")
 
@@ -83,7 +83,7 @@ def make_caption(doc, udoc=None):
     tpl = Config.FILE_CAPTION
     langs = doc.get("language") or []
     data = _Safe(
-        file_name=esc(doc.get("file_name", "")),
+        file_name=esc(format_name(doc.get("file_name", ""))),
         file_size=humanbytes(doc.get("file_size", 0)),
         title=esc(doc.get("title", "")),
         season=doc.get("season") or "",
