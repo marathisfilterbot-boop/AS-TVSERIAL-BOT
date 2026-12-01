@@ -364,3 +364,26 @@ async def shorten(url):
     except Exception as e:  # never block the user because the shortener is down
         log.warning("shortener failed: %s", e)
         return url
+
+
+# --------------------------------------------------------------------------- posters
+def make_poster(raw):
+    """Image bytes -> (poster_jpeg, thumb_jpeg). Poster <= 1280px, thumbnail <= 320px (Telegram thumb limit 200 KB)."""
+    try:
+        import io
+
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+
+        def enc(size, quality):
+            c = img.copy()
+            c.thumbnail((size, size))
+            out = io.BytesIO()
+            c.save(out, "JPEG", quality=quality, optimize=True)
+            return out.getvalue()
+
+        return enc(1280, 85), enc(320, 80)
+    except Exception as e:
+        log.warning("poster resize failed: %s", e)
+        return raw, raw

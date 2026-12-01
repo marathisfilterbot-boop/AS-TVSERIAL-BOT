@@ -47,6 +47,8 @@ FEATURES = [
     ("group_search", "Group search", True),
     ("pm_search", "PM search", True),
     ("spell_check", "Spell check", True),
+    ("poster", "Serial poster in results", True),
+    ("poster_file", "Poster cover with files", True),
     ("stream", "Stream / download links", False),
     ("rename", "File rename", True),
     ("clone", "Clone bot creation", False),

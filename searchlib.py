@@ -1,12 +1,13 @@
 """Search sessions, result rendering, facets (language/season/episode/quality/year) and spell check."""
 import secrets
 import time
+from collections import Counter
 
 from pyrogram.errors import MessageNotModified
 from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 from config import Config
-from core import db, reply_temp, sessions, spell
+from core import db, reply_temp, send_poster, sessions, spell
 from utils import esc, humanbytes, parse_query, titles_cache
 
 FACETS = [
@@ -97,10 +98,25 @@ def render(sess, sid, client, group):
     text += f"\n👤 {sess['who']}"
     if len(sess["results"]) >= Config.MAX_RESULTS:
         text += f"\n⚠️ Showing the first {Config.MAX_RESULTS} matches — add season/episode/year to narrow down."
+    if sess.get("info") and len(sess["info"]) + len(text) < 950:
+        text = sess["info"] + "\n\n" + text
     return text, Markup(rows)
 
 
-async def _show(target, edit, text, markup):
+async def _show(client, target, edit, text, markup, pid=None):
+    """Send or edit the result message; with a poster it is a photo message (caption = text)."""
+    if pid:
+        if edit:
+            chat_id = target.chat.id
+            try:
+                await target.delete()
+            except Exception:
+                pass
+            if not await send_poster(client, chat_id, pid, text, markup):
+                await client.send_message(chat_id, text, reply_markup=markup)
+            return
+        if await send_poster(client, target.chat.id, pid, text, markup, reply_to=target.id):
+            return
     try:
         if edit:
             await target.edit_text(text, reply_markup=markup)
@@ -108,6 +124,14 @@ async def _show(target, edit, text, markup):
             await target.reply(text, reply_markup=markup, quote=True)
     except MessageNotModified:
         pass
+    except Exception:
+        if not edit:
+            raise
+        try:  # the old message was a photo: replace it
+            await target.delete()
+        except Exception:
+            pass
+        await client.send_message(target.chat.id, text, reply_markup=markup)
 
 
 async def run_search(client, query, user, target, *, group, who, edit=False):
@@ -125,10 +149,19 @@ async def run_search(client, query, user, target, *, group, who, edit=False):
         return False
     results.sort(key=sort_key)
     sid = secrets.token_hex(4)
-    sess = {"uid": user.id, "query": query, "results": results, "f": {}, "page": 0, "note": note, "who": who, "group": group}
+    pid = None
+    if db.on("poster"):
+        keys = [d.get("title_key") for d in results if d.get("title_key")]
+        if keys:
+            pid = db.poster_for(Counter(keys).most_common(1)[0][0])
+    info = db.poster_meta.get(pid, {}).get("info", "") if pid else ""
+    sess = {
+        "uid": user.id, "query": query, "results": results, "f": {}, "page": 0, "note": note,
+        "who": who, "group": group, "poster": pid, "info": info,
+    }
     sessions[sid] = sess
     text, markup = render(sess, sid, client, group)
-    await _show(target, edit, text, markup)
+    await _show(client, target, edit, text, markup, pid)
     return True
 
 

@@ -1,5 +1,6 @@
 """Shared state and helpers used by every plugin (delivery, access gate, logging)."""
 import asyncio
+import io
 import logging
 import secrets
 import time
@@ -247,18 +248,61 @@ async def send_file(client, chat_id, doc, udoc=None):
             return None
 
 
+poster_fids = {}  # (bot_id, poster id) -> Telegram file_id (file_ids are bot specific)
+
+
+async def send_poster(client, chat_id, pid, caption, reply_markup=None, reply_to=None):
+    """Send a serial poster. The first send uploads the stored image, later sends reuse Telegram's file_id."""
+    key = (client.me.id, pid)
+    kw = dict(caption=caption, reply_markup=reply_markup, reply_to_message_id=reply_to)
+    fid = poster_fids.get(key)
+    if fid:
+        try:
+            return await client.send_photo(chat_id, fid, **kw)
+        except Exception:
+            poster_fids.pop(key, None)
+    doc = await db.get_poster(pid)
+    if not doc:
+        return None
+    bio = io.BytesIO(bytes(doc["photo"]))
+    bio.name = "poster.jpg"
+    try:
+        msg = await client.send_photo(chat_id, bio, **kw)
+    except Exception as e:
+        log.warning("poster send failed: %s", e)
+        return None
+    if msg and getattr(msg, "photo", None):
+        poster_fids[key] = msg.photo.file_id
+    return msg
+
+
 async def deliver(client, user, uids, retry_payload=""):
     """Send one or more indexed files to the user's PM, after the access gate."""
     allowed = await gate(client, user, retry_payload, wanted=len(uids))
     if not allowed:
         return 0
     udoc = await db.get_user(user.id)
-    sent = []
+    docs = []
     for uid in uids[:allowed]:
         doc = await db.get_file(uid)
-        if not doc:
+        if doc:
+            docs.append(doc)
+        else:
             await client.send_message(user.id, "❌ This file is no longer available.")
-            continue
+    posters = []
+    if db.on("poster_file"):  # serial poster as a cover, once per serial, before its files
+        seen = set()
+        for doc in docs:
+            pid = db.poster_for(doc.get("title_key"))
+            if pid and pid not in seen and len(seen) < 3:
+                seen.add(pid)
+                meta = db.poster_meta.get(pid, {})
+                cap = meta.get("info") or f"🎬 <b>{esc(meta.get('title', ''))}</b>"
+                pm = await send_poster(client, user.id, pid, cap)
+                if pm:
+                    posters.append(pm)
+    sent = []
+    for doc in docs:
         msg = await send_file(client, user.id, doc, udoc)
         if msg:
             sent.append(msg)
@@ -276,7 +320,7 @@ async def deliver(client, user, uids, retry_payload=""):
             f"⏳ These files will be deleted in <b>{Config.AUTO_DELETE_SECONDS // 60 or 1} min</b>. "
             "Forward or save them now.",
         )
-        for m in sent + [note]:
+        for m in posters + sent + [note]:
             await db.schedule_delete(client.me.id, user.id, m.id, when)
     if len(uids) > allowed:
         await client.send_message(user.id, f"ℹ️ Only {allowed} of {len(uids)} files sent (daily limit). /plans")

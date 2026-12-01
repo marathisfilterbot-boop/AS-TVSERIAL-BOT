@@ -22,7 +22,7 @@ log = logging.getLogger("db")
 GLOBAL = 0  # chat_id used for global filters
 LITE = {
     "file_name": 1, "file_size": 1, "season": 1, "episode": 1, "quality": 1,
-    "language": 1, "year": 1, "title": 1, "air_date": 1, "file_type": 1,
+    "language": 1, "year": 1, "title": 1, "air_date": 1, "file_type": 1, "title_key": 1,
 }
 
 
@@ -58,6 +58,8 @@ class Database:
         self.banned_users, self.banned_chats, self.channels = set(), set(), set()
         self.known_users, self.known_chats = set(), set()
         self._fkw = {}
+        self.poster_map = {}   # normalised serial name -> poster id
+        self.poster_meta = {}  # poster id -> {"title", "info"}
         self._size_cache = {}
         self._full = set()
 
@@ -92,6 +94,7 @@ class Database:
         for ch in Config.FILE_CHANNELS:
             await self.meta.channels.update_one({"_id": ch}, {"$setOnInsert": {"title": str(ch)}}, upsert=True)
         self.channels = {d["_id"] async for d in self.meta.channels.find({}, {"_id": 1})}
+        await self.reload_posters()
 
     # ------------------------------------------------------------------ feature flags
     def on(self, key):
@@ -271,6 +274,54 @@ class Database:
 
     async def list_channels(self):
         return [d async for d in self.meta.channels.find({})]
+
+    # ------------------------------------------------------------------ serial posters
+    async def reload_posters(self):
+        self.poster_map, self.poster_meta = {}, {}
+        async for d in self.meta.posters.find({}, {"keys": 1, "title": 1, "info": 1}):
+            for k in d.get("keys", []):
+                self.poster_map[k] = d["_id"]
+            self.poster_meta[d["_id"]] = {"title": d.get("title", ""), "info": d.get("info", "")}
+
+    def poster_for(self, title_key):
+        """Poster id for a serial title (exact name first, then longest prefix match)."""
+        if not title_key:
+            return None
+        pid = self.poster_map.get(title_key)
+        if pid:
+            return pid
+        best = None
+        for k, p in self.poster_map.items():
+            if len(k) >= 4 and (title_key.startswith(k) or (len(title_key) >= 4 and k.startswith(title_key))):
+                if best is None or len(k) > len(best[0]):
+                    best = (k, p)
+        return best[1] if best else None
+
+    async def set_poster(self, keys, title, photo, thumb, info):
+        pid = keys[0]
+        # one serial name -> one poster
+        await self.meta.posters.update_many({"_id": {"$ne": pid}, "keys": {"$in": keys}}, {"$pull": {"keys": {"$in": keys}}})
+        await self.meta.posters.delete_many({"keys": {"$size": 0}})
+        await self.meta.posters.replace_one(
+            {"_id": pid},
+            {"keys": keys, "title": title, "photo": photo, "thumb": thumb, "info": info, "ts": time.time()},
+            upsert=True,
+        )
+        await self.reload_posters()
+
+    async def del_poster(self, key):
+        pid = self.poster_map.get(key)
+        if not pid:
+            return False
+        await self.meta.posters.delete_one({"_id": pid})
+        await self.reload_posters()
+        return True
+
+    async def get_poster(self, pid):
+        return await self.meta.posters.find_one({"_id": pid})
+
+    async def list_posters(self):
+        return [d async for d in self.meta.posters.find({}, {"title": 1, "keys": 1})]
 
     # ------------------------------------------------------------------ clones
     async def add_clone(self, bot_id, token, username, owner):
