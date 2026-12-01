@@ -13,7 +13,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 import core
 from config import FEATURES, Config
 from core import admin_only, db, main_bot, state
-from utils import esc, human_time, missing_report, norm_key
+from utils import esc, human_time, humanbytes, missing_report, norm_key
 
 log = logging.getLogger("admin")
 ADM = admin_only & main_bot
@@ -205,25 +205,95 @@ async def restart(client, m):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
-# --------------------------------------------------------------------------- missing episodes
-@Client.on_message(filters.command("missing") & ADM)
-async def missing(client, m):
-    """/missing  -> every serial; /missing lakshmi -> only titles containing that text."""
-    q = norm_key(" ".join(m.command[1:]))
-    wait = await m.reply("\u23f3 Checking indexed episodes\u2026")
+# --------------------------------------------------------------------------- /report hub
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup  # noqa: E402
+
+
+async def _send_long(target, head, text, filename):
+    """Short text -> message, long text -> .txt document."""
+    full = head + "\n\n" + text if text else head
+    if len(esc(full)) <= 3800:
+        await target.reply(esc(full))
+    else:
+        f = io.BytesIO(full.encode())
+        f.name = filename
+        await target.reply_document(f, caption=head[:1000])
+
+
+async def _do_missing(target, q=""):
     rows, noep = await db.episode_rows(q or None)
     blocks, tot = missing_report(rows, noep)
     if not blocks:
-        return await wait.edit("No indexed episodes with an episode number" + (f" for <b>{esc(q)}</b>." if q else "."))
-    head = (f"\U0001F4CA Titles: {tot['titles']} \u00b7 Seasons: {tot['seasons']} \u00b7 "
-            f"Missing episode slots: {tot['gaps']}\n(range = lowest..highest episode found for each season)")
-    text = head + "\n\n" + "\n\n".join(blocks)
-    if len(esc(text)) <= 3800:
-        await wait.edit(esc(text))
-    else:
-        f = io.BytesIO(text.encode())
-        f.name = "missing_episodes.txt"
-        await wait.delete()
-        await m.reply_document(f, caption=head)
+        return await target.reply("No indexed episodes with an episode number" + (f" for {q}." if q else "."))
+    head = (f"\U0001F4CA Missing episodes \u2014 titles: {tot['titles']} \u00b7 seasons: {tot['seasons']} \u00b7 "
+            f"missing slots: {tot['gaps']}\n(range = lowest..highest episode found in each season)")
+    await _send_long(target, head, "\n\n".join(blocks), "missing_episodes.txt")
 
 
+async def _do_dups(target):
+    groups = await db.duplicate_rows()
+    if not groups:
+        return await target.reply("\u2705 No duplicate files found.")
+    blocks = []
+    for g in groups:
+        lang = f" {'/'.join(g['l'])}" if g["l"] else ""
+        lines = [f"\U0001F501 {g['t']} S{(g['s'] or 1):02d}E{g['e']} {g['q'] or ''}{lang} \u2014 {len(g['files'])} files"]
+        lines += [f"   \u2022 {x['name']} ({humanbytes(x['size'])})" for x in g["files"]]
+        blocks.append("\n".join(lines))
+    head = f"\U0001F501 Duplicate groups: {len(groups)} (same serial, season, episode, quality and language)"
+    await _send_long(target, head, "\n\n".join(blocks), "duplicates.txt")
+
+
+async def _do_top(target):
+    rows = await db.top_searches(20)
+    lines = [f"{i}. {r['_id']} \u2014 {r['n']}" for i, r in enumerate(rows, 1)]
+    await target.reply(esc("\u2B50 Top searches (found)\n\n" + ("\n".join(lines) or "No searches yet.")))
+
+
+async def _do_miss(target):
+    rows = await db.top_misses(30)
+    lines = [f"{i}. {r['_id']} \u2014 {r['n']}" for i, r in enumerate(rows, 1)]
+    await target.reply(esc("\u2753 Searched but NOT found (add these serials)\n\n" + ("\n".join(lines) or "Nothing yet.")))
+
+
+def _report_menu():
+    return Markup([
+        [Btn("\U0001F4C9 Missing episodes", callback_data="rp#missing"), Btn("\U0001F501 Duplicates", callback_data="rp#dups")],
+        [Btn("\u2B50 Top searches", callback_data="rp#top"), Btn("\u2753 Not found", callback_data="rp#miss")],
+        [Btn("\u2716\ufe0f Close", callback_data="close")],
+    ])
+
+
+REPORT_TEXT = (
+    "\U0001F4CB <b>Reports</b>\nTap a button.\n\n"
+    "\U0001F4C9 Missing episodes \u2014 which episodes are not added (per serial, season, quality)\n"
+    "\U0001F501 Duplicates \u2014 same episode added twice\n"
+    "\u2B50 Top searches \u2014 what users search most\n"
+    "\u2753 Not found \u2014 searches that returned nothing\n\n"
+    "One serial only: <code>/missing lakshmi</code>"
+)
+
+
+@Client.on_message(filters.command("report") & ADM)
+async def report(client, m):
+    await m.reply(REPORT_TEXT, reply_markup=_report_menu())
+
+
+@Client.on_message(filters.command("missing") & ADM)
+async def missing(client, m):
+    """/missing -> every serial; /missing lakshmi -> only titles containing that text."""
+    await _do_missing(m, norm_key(" ".join(m.command[1:])))
+
+
+@Client.on_callback_query(filters.regex(r"^rp#") & admin_only & main_bot)
+async def report_cb(client, cb):
+    what = cb.data.split("#", 1)[1]
+    fn = {"missing": _do_missing, "dups": _do_dups, "top": _do_top, "miss": _do_miss}.get(what)
+    if not fn:
+        return await cb.answer()
+    await cb.answer("\u23f3 Please wait\u2026")
+    try:
+        await fn(cb.message)
+    except Exception as e:
+        log.warning("report %s failed: %s", what, e)
+        await cb.message.reply(f"\u274c Report failed: <code>{esc(str(e))}</code>")
