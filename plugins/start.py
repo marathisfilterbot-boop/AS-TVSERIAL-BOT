@@ -2,21 +2,13 @@
 import time
 
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
+from pyrogram.errors import MessageNotModified
 
 import core
+import welcome
 from config import Config
 from core import db, deliver, main_bot, mention, not_banned, sessions
 from searchlib import page_uids
-
-WELCOME = (
-    "👋 Hi {name}!\n\n"
-    "I find <b>TV serial episodes</b> in my file channels.\n"
-    "Just send the serial name, for example:\n"
-    "• <code>anupama</code>\n• <code>anupama s01e05 720p hindi</code>\n• <code>anupama 21 november 2026</code>\n\n"
-    "Misspelled it? I will suggest the right title.\n\n"
-    "Commands: /help"
-)
 
 HELP = (
     "<b>How to use</b>\n"
@@ -28,7 +20,8 @@ HELP = (
     "/setthumb · /delthumb · /viewthumb — thumbnail for renamed files\n"
     "/rename new name — reply to a file to rename it\n"
     "/plans · /myplan · /refer — premium\n"
-    "/clone token — make your own bot"
+    "/clone token — make your own bot\n"
+    "/topsearch — top searched serials"
 )
 
 
@@ -101,15 +94,7 @@ async def start(client, m):
     if payload and await process_payload(client, m, payload):
         return
 
-    rows = [[Btn("➕ Add me to your group", url=f"https://t.me/{client.me.username}?startgroup=true")]]
-    extra = []
-    if Config.UPDATES_CHANNEL:
-        extra.append(Btn("📢 Updates", url=Config.UPDATES_CHANNEL))
-    if Config.SUPPORT_CHAT:
-        extra.append(Btn("💬 Support", url=Config.SUPPORT_CHAT))
-    if extra:
-        rows.append(extra)
-    await m.reply(WELCOME.format(name=mention(user)), reply_markup=Markup(rows))
+    await welcome.send_screen(client, m, welcome.welcome_text(user), welcome.main_markup(client))
 
 
 @Client.on_message(filters.command("start") & filters.group & not_banned)
@@ -117,9 +102,43 @@ async def start_group(client, m):
     await m.reply("✅ I'm alive! Send a serial name here to search.", quote=True)
 
 
-@Client.on_message(filters.command(["help", "about"]) & not_banned)
+@Client.on_message(filters.command("help") & not_banned)
 async def help_cmd(client, m):
     await m.reply(HELP)
+
+
+@Client.on_message(filters.command("about") & not_banned)
+async def about_cmd(client, m):
+    await m.reply(await welcome.about_text(client))
+
+
+@Client.on_message(filters.command("topsearch") & not_banned)
+async def top_cmd(client, m):
+    await m.reply(await welcome.top_text())
+
+
+@Client.on_callback_query(filters.regex(r"^wl#(home|help|about|top|upgrade)$") & not_banned)
+async def welcome_buttons(client, cb):
+    page = cb.data.split("#")[1]
+    markup = welcome.back_markup()
+    if page == "home":
+        text, markup = welcome.welcome_text(cb.from_user), welcome.main_markup(client)
+    elif page == "help":
+        text = HELP
+    elif page == "about":
+        text = await welcome.about_text(client)
+    elif page == "top":
+        text = await welcome.top_text()
+    else:
+        text = await welcome.upgrade_text(client, cb.from_user.id)
+    await cb.answer()
+    try:
+        if cb.message.photo:
+            await cb.message.edit_caption(text, reply_markup=markup)
+        else:
+            await cb.message.edit_text(text, reply_markup=markup)
+    except MessageNotModified:
+        pass
 
 
 @Client.on_message(filters.command("id"))
