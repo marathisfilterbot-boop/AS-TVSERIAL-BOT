@@ -148,6 +148,11 @@ async def run_search(client, query, user, target, *, group, who, edit=False):
         if results:
             note = "No exact match for the season/episode/quality/year you typed — showing everything found."
     if not results:
+        if words:
+            try:
+                await db.record_miss(" ".join(words))
+            except Exception:
+                log.warning("could not record missed search", exc_info=True)
         await _no_results(client, query, words, user, target, group, edit)
         return False
     if words:  # only searches that found files count for "Top Searching"

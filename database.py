@@ -187,6 +187,42 @@ class Database:
     async def top_searches(self, limit=10):
         return await self.meta.searches.find({}).sort("n", -1).limit(limit).to_list(limit)
 
+    async def record_miss(self, query):
+        """Searches that found nothing (to know which serials to add)."""
+        key = " ".join(query.lower().split())[:50]
+        if key:
+            await self.meta.misses.update_one({"_id": key}, {"$inc": {"n": 1}}, upsert=True)
+
+    async def top_misses(self, limit=20):
+        return await self.meta.misses.find({}).sort("n", -1).limit(limit).to_list(limit)
+
+    async def duplicate_rows(self):
+        """Groups of files with the same title+season+episode+quality+language (over every database)."""
+        groups = {}
+
+        async def one(d):
+            pipe = [
+                {"$match": {"title_key": {"$ne": ""}, "episode": {"$ne": None, "$exists": True}}},
+                {"$group": {
+                    "_id": {"k": "$title_key", "s": "$season", "e": "$episode", "q": "$quality", "l": "$language"},
+                    "t": {"$first": "$title"},
+                    "f": {"$push": {"id": "$_id", "name": "$file_name", "size": "$file_size"}},
+                }},
+            ]
+            async for r in d.files.aggregate(pipe, allowDiskUse=True):
+                i = r["_id"]
+                key = (i["k"], i.get("s"), i["e"], i.get("q"), tuple(i.get("l") or ()))
+                g = groups.setdefault(key, {"t": r["t"], "files": []})
+                g["files"].extend(r["f"])
+
+        await asyncio.gather(*[one(d) for d in self.file_dbs])
+        out = []
+        for (k, s, e, q, l), g in groups.items():
+            if len(g["files"]) > 1:
+                out.append({"t": g["t"], "s": s, "e": e, "q": q, "l": list(l), "files": g["files"]})
+        out.sort(key=lambda x: ((x["t"] or "").lower(), x["s"] or 0, x["e"]))
+        return out
+
     # ------------------------------------------------------------------ chats
     async def touch_chat(self, cid, title="", ctype=""):
         if cid in self.known_chats:
