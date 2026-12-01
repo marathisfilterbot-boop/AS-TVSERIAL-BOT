@@ -476,6 +476,31 @@ class Database:
         await asyncio.gather(*[one(d) for d in self.file_dbs])
         return out
 
+    async def episode_rows(self, title_key=None):
+        """Distinct (title, season, quality, episode) over every database + count of files without an episode."""
+        rows, noep = {}, {}
+        base = {"title_key": {"$ne": ""}}
+        if title_key:
+            base["title_key"] = {"$regex": re.escape(title_key)}
+
+        async def one(d):
+            pipe = [
+                {"$match": {**base, "episode": {"$ne": None, "$exists": True}}},
+                {"$group": {"_id": {"k": "$title_key", "s": "$season", "q": "$quality", "e": "$episode"}, "t": {"$first": "$title"}}},
+            ]
+            async for r in d.files.aggregate(pipe, allowDiskUse=True):
+                i = r["_id"]
+                rows[(i["k"], i.get("s"), i.get("q"), i["e"])] = {**i, "t": r["t"]}
+            pipe2 = [
+                {"$match": {**base, "$or": [{"episode": None}, {"episode": {"$exists": False}}]}},
+                {"$group": {"_id": "$title_key", "n": {"$sum": 1}}},
+            ]
+            async for r in d.files.aggregate(pipe2, allowDiskUse=True):
+                noep[r["_id"]] = noep.get(r["_id"], 0) + r["n"]
+
+        await asyncio.gather(*[one(d) for d in self.file_dbs])
+        return list(rows.values()), noep
+
     async def stats(self):
         users, chats, files = await asyncio.gather(
             self.meta.users.estimated_document_count(),

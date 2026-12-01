@@ -417,3 +417,64 @@ def make_poster(raw):
     except Exception as e:
         log.warning("poster resize failed: %s", e)
         return raw, raw
+
+
+# --------------------------------------------------------------------------- missing-episode report
+def _ranges(nums):
+    """[1,2,3,7,9,10] -> '1-3, 7, 9-10'"""
+    nums = sorted(nums)
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+def _qkey(q):
+    try:
+        return (0, -int(str(q).rstrip("p")))
+    except ValueError:
+        return (1, 0)
+
+
+def missing_report(rows, no_episode=None):
+    """rows: [{'k': title_key, 't': title, 's': season|None, 'q': quality|None, 'e': episode}]
+    no_episode: {title_key: count of files that have no episode number (e.g. date-only names)}
+
+    For every title + season the range is lowest..highest episode found (in any quality).
+    Returns a list of text blocks (one per title/season) and a dict of totals.
+    """
+    no_episode = no_episode or {}
+    tree = {}
+    names = {}
+    for r in rows:
+        if r.get("e") is None:
+            continue
+        names.setdefault(r["k"], r.get("t") or r["k"])
+        tree.setdefault(r["k"], {}).setdefault(r.get("s") or 1, {}).setdefault(r.get("q") or "unknown", set()).add(int(r["e"]))
+    blocks, gaps = [], 0
+    for key in sorted(tree, key=lambda x: names[x].lower()):
+        for season in sorted(tree[key]):
+            by_q = tree[key][season]
+            allep = set().union(*by_q.values())
+            lo, hi = min(allep), max(allep)
+            full = set(range(lo, hi + 1))
+            lines = [f"\U0001F4FA {names[key]} \u2014 S{season:02d} (E{lo}\u2013E{hi}, {len(allep)} found)"]
+            none_at_all = full - allep
+            if none_at_all:
+                gaps += len(none_at_all)
+                lines.append(f"  \u274C Missing in every quality: {_ranges(none_at_all)}")
+            for q in sorted(by_q, key=_qkey):
+                miss = (full - by_q[q]) - none_at_all
+                gaps += len(miss)
+                tail = f" \u00b7 only missing here: {_ranges(miss)}" if miss else " \u00b7 complete"
+                lines.append(f"  {q}: {len(by_q[q])} eps{tail}")
+            if none_at_all == set() and all(not ((full - v) - none_at_all) for v in by_q.values()):
+                lines.append("  \u2705 Nothing missing")
+            if no_episode.get(key) and season == min(tree[key]):
+                lines.append(f"  \u2139\ufe0f {no_episode[key]} file(s) have no episode number (date-only names)")
+            blocks.append("\n".join(lines))
+    return blocks, {"titles": len(tree), "seasons": len(blocks), "gaps": gaps}

@@ -51,6 +51,7 @@ ADMIN = [
     ("disconnect", "Disconnect a channel"),
     ("channels", "Connected channels"),
     ("index", "Index old files"),
+    ("missing", "Missing episodes report"),
     ("delete", "Delete files from index"),
     ("deletechannel", "Delete a channel's files"),
     ("deleteall", "Delete the whole index"),
