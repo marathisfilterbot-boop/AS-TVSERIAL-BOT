@@ -95,7 +95,10 @@ async def _auth(cb, sid):
 
 async def _edit(cb, text, markup):
     try:
-        await cb.message.edit_text(text, reply_markup=markup)
+        if cb.message.photo:  # result message with a serial poster
+            await cb.message.edit_caption(text, reply_markup=markup)
+        else:
+            await cb.message.edit_text(text, reply_markup=markup)
     except MessageNotModified:
         pass
 

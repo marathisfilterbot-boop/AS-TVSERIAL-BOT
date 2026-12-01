@@ -10,7 +10,7 @@ from pyrogram import Client, filters
 
 from config import Config
 from core import db, make_caption, not_banned
-from utils import humanbytes
+from utils import humanbytes, parse_filename
 
 log = logging.getLogger("rename")
 _sem = asyncio.Semaphore(Config.MAX_CONCURRENT_RENAMES)
@@ -45,10 +45,15 @@ async def rename(client, m):
             if not path:
                 return await status.edit_text("❌ Download failed.")
             u = await db.get_user(m.from_user.id)
-            if u.get("thumb"):
+            thumb = u.get("thumb")
+            if not thumb and db.on("poster"):  # no personal thumbnail: use the serial's poster
+                pid = db.poster_for(parse_filename(new)["title_key"])
+                pdoc = await db.get_poster(pid) if pid else None
+                thumb = pdoc.get("thumb") if pdoc else None
+            if thumb:
                 thumb_path = os.path.join(folder, "thumb.jpg")
                 with open(thumb_path, "wb") as f:
-                    f.write(bytes(u["thumb"]))
+                    f.write(bytes(thumb))
             doc = {
                 "file_name": new, "file_size": os.path.getsize(path),
                 "title": os.path.splitext(new)[0],
