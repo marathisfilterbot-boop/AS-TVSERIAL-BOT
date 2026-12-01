@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 
 import core
 from core import admin_only, db, main_bot, pending, state
-from utils import build_doc, esc, parse_query
+from utils import build_doc, esc, format_name, parse_query
 
 log = logging.getLogger("index")
 LINK = re.compile(r"(?:https?://)?t\.me/(c/)?([\w]+)/(\d+)")
@@ -68,6 +68,16 @@ async def auto_index(client, m):
         ins, _dup, _err = await db.save_files([build_doc(m, media, ftype)])
         if ins:
             log.info("auto-indexed %s", getattr(media, "file_name", ""))
+        # rewrite the channel post caption to: @As_Official_0 / clean name-𝐴𝑁𝑆𝐻𝑈𝐿.mkv
+        try:
+            raw = getattr(media, "file_name", None) or (m.caption or "").strip().splitlines()[0:1] and (m.caption or "").strip().splitlines()[0]
+            new_cap = format_name(raw or "")
+            if raw and new_cap != (m.caption or ""):
+                await m.edit_caption(esc(new_cap))
+        except FloodWait as e:
+            await asyncio.sleep(e.value)
+        except Exception as e:
+            log.warning("caption edit failed: %s", e)
 
 
 # --------------------------------------------------------------------------- manual index
