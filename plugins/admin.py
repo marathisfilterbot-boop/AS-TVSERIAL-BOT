@@ -13,7 +13,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 import core
 from config import FEATURES, Config
 from core import admin_only, db, main_bot, state
-from utils import esc, human_time
+from utils import esc, human_time, missing_report, norm_key
 
 log = logging.getLogger("admin")
 ADM = admin_only & main_bot
@@ -203,3 +203,27 @@ async def restart(client, m):
         json.dump({"chat": m.chat.id, "id": msg.id}, f)
     await asyncio.sleep(1)
     os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+# --------------------------------------------------------------------------- missing episodes
+@Client.on_message(filters.command("missing") & ADM)
+async def missing(client, m):
+    """/missing  -> every serial; /missing lakshmi -> only titles containing that text."""
+    q = norm_key(" ".join(m.command[1:]))
+    wait = await m.reply("\u23f3 Checking indexed episodes\u2026")
+    rows, noep = await db.episode_rows(q or None)
+    blocks, tot = missing_report(rows, noep)
+    if not blocks:
+        return await wait.edit("No indexed episodes with an episode number" + (f" for <b>{esc(q)}</b>." if q else "."))
+    head = (f"\U0001F4CA Titles: {tot['titles']} \u00b7 Seasons: {tot['seasons']} \u00b7 "
+            f"Missing episode slots: {tot['gaps']}\n(range = lowest..highest episode found for each season)")
+    text = head + "\n\n" + "\n\n".join(blocks)
+    if len(esc(text)) <= 3800:
+        await wait.edit(esc(text))
+    else:
+        f = io.BytesIO(text.encode())
+        f.name = "missing_episodes.txt"
+        await wait.delete()
+        await m.reply_document(f, caption=head)
+
+
