@@ -13,7 +13,8 @@ USAGE = (
     "<code>/setposter Anupamaa</code>\n\n"
     "• Other spellings of the same serial: <code>/setposter Anupamaa, Anupama</code>\n"
     "• Optional info text under the poster: <code>/setposter Anupamaa | ⭐ 8.0/10 • Drama • Hindi</code>\n"
-    "• Or write the info on the lines below the name (name must be on the first line)\n\n"
+    "• Or write the info on the lines below the name (name must be on the first line). "
+    "Bold, italic, quote, spoiler and links are kept.\n\n"
     "One poster covers every episode and season of that serial.\n"
     "/posters — list · /delposter name — remove"
 )
@@ -28,20 +29,26 @@ async def set_poster(client, m):
     if len(parts) < 2 or not photo:
         return await m.reply(USAGE)
     first, _, rest = parts[1].partition("\n")  # first line = name(s); lines below it = info text
-    names_part, _, info = first.partition("|")
-    info = "\n".join(x for x in (info.strip(), rest.strip()) if x)
+    names_part, _, info_plain = first.partition("|")
+    info_plain = "\n".join(x for x in (info_plain.strip(), rest.strip()) if x)
     names = [n.strip() for n in names_part.split(",") if norm_key(n)]
     if not names:
         return await m.reply(USAGE)
     keys = list(dict.fromkeys(norm_key(n) for n in names))
-    if info.strip():
-        info = esc(info.strip())
-    elif r and r.caption:
+    # keep the formatting (bold, italic, quote, spoiler, links...) of the info text
+    src = m.caption or m.text
+    info = ""
+    hp = (src.html if src else "").split(None, 1)
+    if len(hp) > 1:
+        first_h, _, rest_h = hp[1].partition("\n")
+        info = "\n".join(x for x in (first_h.partition("|")[2].strip(), rest_h.strip()) if x)
+    if not info and info_plain:
+        info = esc(info_plain)
+    if not info and r and r.caption:
         info = r.caption.html
-    else:
-        info = ""
-    if len(info) > 500:
-        return await m.reply("❌ Info text is too long (max 500 characters).")
+        info_plain = r.caption
+    if len(info_plain) > 700:
+        return await m.reply("❌ Info text is too long (max 700 characters).")
     buf = await client.download_media(photo, in_memory=True)
     big, small = await asyncio.to_thread(make_poster, bytes(buf.getbuffer()))
     await db.set_poster(keys, names[0], big, small, info)
