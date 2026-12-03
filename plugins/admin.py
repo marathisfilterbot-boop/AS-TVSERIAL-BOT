@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import time
+from urllib.parse import quote
 
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, UserIsBlocked
@@ -13,7 +14,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 import core
 from config import FEATURES, Config
 from core import admin_only, db, main_bot, state
-from utils import esc, human_time, humanbytes, missing_report, norm_key
+from utils import esc, human_time, humanbytes, missing_report, norm_key, sign
 
 log = logging.getLogger("admin")
 ADM = admin_only & main_bot
@@ -209,15 +210,15 @@ async def restart(client, m):
 from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup  # noqa: E402
 
 
-async def _send_long(target, head, text, filename):
+async def _send_long(target, head, text, filename, markup=None):
     """Short text -> message, long text -> .txt document."""
     full = head + "\n\n" + text if text else head
     if len(esc(full)) <= 3800:
-        await target.reply(esc(full))
+        await target.reply(esc(full), reply_markup=markup)
     else:
         f = io.BytesIO(full.encode())
         f.name = filename
-        await target.reply_document(f, caption=head[:1000])
+        await target.reply_document(f, caption=head[:1000], reply_markup=markup)
 
 
 async def _do_missing(target, q=""):
@@ -227,7 +228,11 @@ async def _do_missing(target, q=""):
         return await target.reply("No indexed episodes with an episode number" + (f" for {q}." if q else "."))
     head = (f"\U0001F4CA Missing episodes \u2014 titles: {tot['titles']} \u00b7 seasons: {tot['seasons']} \u00b7 "
             f"missing slots: {tot['gaps']}\n(range = lowest..highest episode found in each season)")
-    await _send_long(target, head, "\n\n".join(blocks), "missing_episodes.txt")
+    markup = None
+    if Config.URL.startswith("http"):
+        link = f"{Config.URL}/missing?t={sign('missing')}" + (f"&q={quote(q)}" if q else "")
+        markup = Markup([[Btn("\U0001F310 Online पहा", url=link)]])
+    await _send_long(target, head, "\n\n".join(blocks), "missing_episodes.txt", markup)
 
 
 async def _do_dups(target):
