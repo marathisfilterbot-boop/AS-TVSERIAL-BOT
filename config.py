@@ -97,7 +97,9 @@ class Config:
     ALLOWED_GROUPS = set(_ints("ALLOWED_GROUPS"))
 
     # ---- Web server (stream/download + health check)
-    URL = _s("URL").rstrip("/")  # public base url, e.g. https://mybot.onrender.com
+    URL = _s("URL").strip().rstrip("/")  # public base url, e.g. https://mybot.onrender.com
+    if URL and not URL.startswith(("http://", "https://")):
+        URL = "https://" + URL  # tolerate "mybot.onrender.com" without the scheme
     PORT = _i("PORT", 8080)
     SECRET_KEY = _s("SECRET_KEY") or hashlib.sha256(_s("BOT_TOKEN").encode()).hexdigest()
 

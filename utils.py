@@ -478,3 +478,11 @@ def missing_report(rows, no_episode=None):
                 lines.append(f"  \u2139\ufe0f {no_episode[key]} file(s) have no episode number (date-only names)")
             blocks.append("\n".join(lines))
     return blocks, {"titles": len(tree), "seasons": len(blocks), "gaps": gaps}
+
+
+def msg_link(chat_id, msg_id):
+    """Telegram link to a post in a (private) channel/supergroup; "" if it cannot be built."""
+    c = str(chat_id or "")
+    if c.startswith("-100") and msg_id:
+        return f"https://t.me/c/{c[4:]}/{msg_id}"
+    return ""

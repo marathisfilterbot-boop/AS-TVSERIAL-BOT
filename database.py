@@ -206,7 +206,7 @@ class Database:
                 {"$group": {
                     "_id": {"k": "$title_key", "s": "$season", "e": "$episode", "q": "$quality", "l": "$language"},
                     "t": {"$first": "$title"},
-                    "f": {"$push": {"id": "$_id", "name": "$file_name", "size": "$file_size"}},
+                    "f": {"$push": {"id": "$_id", "name": "$file_name", "size": "$file_size", "chat": "$chat_id", "msg": "$msg_id"}},
                 }},
             ]
             async for r in d.files.aggregate(pipe, allowDiskUse=True):
