@@ -1,10 +1,14 @@
 """Admin: set a poster once per serial name. It is used for every episode of that serial automatically."""
 import asyncio
+import io
+from urllib.parse import quote
 
 from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
+from config import Config
 from core import admin_only, db, main_bot
-from utils import esc, make_poster, norm_key, words
+from utils import esc, make_poster, norm_key, sign, words
 
 ADM = admin_only & main_bot
 USAGE = (
@@ -82,3 +86,35 @@ async def list_posters(client, m):
     if len(rows) > 100:
         text += f"\n…and {len(rows) - 100} more"
     await m.reply(text)
+
+
+@Client.on_message(filters.command("serials") & ADM)
+async def serials(client, m):
+    """All added serials and whether each has a poster. /serials [noposter|poster] [name]"""
+    args = m.command[1:]
+    mode = "all"
+    if args and args[0].lower() in ("noposter", "no", "missing"):
+        mode, args = "no", args[1:]
+    elif args and args[0].lower() in ("poster", "yes"):
+        mode, args = "yes", args[1:]
+    q = norm_key(" ".join(args))
+    rows = await db.serial_status()
+    if not rows:
+        return await m.reply("No serials indexed yet.")
+    total, with_p = len(rows), sum(1 for r in rows if r[3])
+    shown = [r for r in rows if (not q or q in r[0]) and (mode == "all" or (mode == "yes") == r[3])]
+    head = f"🖼 Serials: {total} · ✅ poster: {with_p} · ❌ no poster: {total - with_p}"
+    if mode != "all" or q:
+        head += f"\nShowing {len(shown)}"
+    lines = [f"{'✅' if r[3] else '❌'} {r[1]} ({r[2]} files)" for r in shown]
+    markup = None
+    if Config.URL.startswith("http"):
+        link = f"{Config.URL}/serials?t={sign('serials')}"
+        markup = Markup([[Btn("🌐 Online पहा", url=link)]])
+    text = head + "\n\n" + "\n".join(lines)
+    if len(esc(text)) <= 3800:
+        await m.reply(esc(text), reply_markup=markup)
+    else:
+        f = io.BytesIO(text.encode())
+        f.name = "serials.txt"
+        await m.reply_document(f, caption=head[:1000], reply_markup=markup)
