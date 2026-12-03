@@ -14,7 +14,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 import core
 from config import FEATURES, Config
 from core import admin_only, db, main_bot, state
-from utils import esc, human_time, humanbytes, missing_report, norm_key, sign
+from utils import esc, human_time, humanbytes, missing_report, msg_link, norm_key, sign
 
 log = logging.getLogger("admin")
 ADM = admin_only & main_bot
@@ -232,6 +232,8 @@ async def _do_missing(target, q=""):
     if Config.URL.startswith("http"):
         link = f"{Config.URL}/missing?t={sign('missing')}" + (f"&q={quote(q)}" if q else "")
         markup = Markup([[Btn("\U0001F310 Online पहा", url=link)]])
+    else:
+        head += "\n\n\u2139\ufe0f Online link साठी Render Environment मध्ये URL भरा (उदा. https://तुमचा-बॉट.onrender.com)."
     await _send_long(target, head, "\n\n".join(blocks), "missing_episodes.txt", markup)
 
 
@@ -243,7 +245,11 @@ async def _do_dups(target):
     for g in groups:
         lang = f" {'/'.join(g['l'])}" if g["l"] else ""
         lines = [f"\U0001F501 {g['t']} S{(g['s'] or 1):02d}E{g['e']} {g['q'] or ''}{lang} \u2014 {len(g['files'])} files"]
-        lines += [f"   \u2022 {x['name']} ({humanbytes(x['size'])})" for x in g["files"]]
+        for x in g["files"]:
+            lines.append(f"   \u2022 {x['name']} ({humanbytes(x['size'])})")
+            link = msg_link(x.get("chat"), x.get("msg"))
+            if link:
+                lines.append(f"     \U0001F517 {link}")
         blocks.append("\n".join(lines))
     head = f"\U0001F501 Duplicate groups: {len(groups)} (same serial, season, episode, quality and language)"
     await _send_long(target, head, "\n\n".join(blocks), "duplicates.txt")
