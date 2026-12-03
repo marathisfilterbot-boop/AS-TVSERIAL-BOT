@@ -1,5 +1,6 @@
 """Search sessions, result rendering, facets (language/season/episode/quality/year) and spell check."""
 import logging
+import re
 import secrets
 import time
 from collections import Counter
@@ -101,7 +102,7 @@ def render(sess, sid, client, group):
     text += f"\n👤 {sess['who']}"
     if len(sess["results"]) >= Config.MAX_RESULTS:
         text += f"\n⚠️ Showing the first {Config.MAX_RESULTS} matches — add season/episode/year to narrow down."
-    if sess.get("info") and len(sess["info"]) + len(text) < 950:
+    if sess.get("info") and len(re.sub(r"<[^>]+>", "", sess["info"])) + len(re.sub(r"<[^>]+>", "", text)) < 950:
         text = sess["info"] + "\n\n" + text
     return text, Markup(rows)
 
