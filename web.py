@@ -185,6 +185,51 @@ async def missing_page(request):
     return web.Response(text=build_missing_page(blocks, tot), content_type="text/html")
 
 
+# --------------------------------------------------------------------------- /serials online page (admin link only)
+SERIALS_HTML = """<!doctype html><html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serials</title>
+<style>
+body{margin:0;background:#0f1115;color:#e8e8e8;font-family:system-ui,sans-serif;padding:14px;max-width:900px;margin:auto}
+h1{font-size:1.3rem;margin:6px 0}.sub{color:#9aa;font-size:.9rem;margin-bottom:12px}
+input[type=text]{width:100%;box-sizing:border-box;background:#171a21;color:#e8e8e8;border:1px solid #333;border-radius:10px;padding:10px;font-size:1rem}
+label{display:inline-block;margin:8px 0;font-size:.95rem}
+ul{list-style:none;padding:0;margin:8px 0}li{background:#171a21;border-radius:10px;margin:6px 0;padding:9px 12px;word-break:break-word}
+.n{color:#9aa;font-size:.85rem}
+</style></head><body>
+<h1>🖼 Serials</h1>
+<div class="sub">एकूण: <b>__TOTAL__</b> · ✅ poster आहे: <b>__YES__</b> · ❌ poster नाही: <b>__NO__</b> · अपडेट: __TIME__</div>
+<input type="text" id="q" placeholder="सिरियल शोधा..." oninput="apply()">
+<label><input type="checkbox" id="only" onchange="apply()"> फक्त poster नसलेले</label> · दिसत आहेत: <b id="cnt">0</b>
+<ul id="list">__ROWS__</ul>
+<script>
+const norm=s=>s.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');
+const items=[...document.querySelectorAll('li')];
+function apply(){const q=norm(document.getElementById('q').value),only=document.getElementById('only').checked;let n=0;
+items.forEach(li=>{const ok=(!q||norm(li.dataset.name).includes(q))&&(!only||li.dataset.p==='0');li.style.display=ok?'':'none';if(ok)n++});
+document.getElementById('cnt').textContent=n}
+apply();
+</script></body></html>"""
+
+
+def build_serials_page(rows):
+    yes = sum(1 for r in rows if r[3])
+    items = "".join(
+        f'<li data-name="{html.escape(r[1] or "", quote=True)}" data-p="{1 if r[3] else 0}">'
+        f'{"✅" if r[3] else "❌"} {html.escape(r[1] or "")} <span class="n">({r[2]} files)</span></li>'
+        for r in rows
+    )
+    ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%m-%Y %I:%M %p")
+    return (SERIALS_HTML.replace("__TOTAL__", str(len(rows))).replace("__YES__", str(yes))
+            .replace("__NO__", str(len(rows) - yes)).replace("__TIME__", ist).replace("__ROWS__", items))
+
+
+@routes.get("/serials")
+async def serials_page(request):
+    if not hmac.compare_digest(sign("serials").encode(), request.query.get("t", "").encode()):
+        raise web.HTTPForbidden(text="Invalid link")
+    return web.Response(text=build_serials_page(await db.serial_status()), content_type="text/html")
+
+
 def make_app():
     app = web.Application()
     app.add_routes(routes)

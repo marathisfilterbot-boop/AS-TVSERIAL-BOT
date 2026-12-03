@@ -512,6 +512,31 @@ class Database:
         await asyncio.gather(*[one(d) for d in self.file_dbs])
         return out
 
+    async def serial_counts(self):
+        """{title_key: (display_title, file_count)} over every database."""
+        out = {}
+
+        async def one(d):
+            pipe = [
+                {"$match": {"title_key": {"$ne": ""}}},
+                {"$group": {"_id": "$title_key", "t": {"$first": "$title"}, "n": {"$sum": 1}}},
+            ]
+            async for r in d.files.aggregate(pipe, allowDiskUse=True):
+                t, n = out.get(r["_id"], (r["t"], 0))
+                out[r["_id"]] = (t, n + r["n"])
+
+        await asyncio.gather(*[one(d) for d in self.file_dbs])
+        return out
+
+    async def serial_status(self):
+        """[(title_key, title, files, has_poster)] sorted by title. File counts are cached for 5 minutes."""
+        if time.time() - getattr(self, "_ser_ts", 0) > 300:
+            self._ser_counts = await self.serial_counts()
+            self._ser_ts = time.time()
+        rows = [(k, t, n, bool(self.poster_for(k))) for k, (t, n) in self._ser_counts.items()]
+        rows.sort(key=lambda r: (r[1] or "").lower())
+        return rows
+
     async def episode_rows(self, title_key=None):
         """Distinct (title, season, quality, episode) over every database + count of files without an episode."""
         rows, noep = {}, {}
