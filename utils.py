@@ -164,6 +164,7 @@ def format_name(name):
     base = name[: m.start()] if m else name
     base = _OLD_HANDLE.sub(" ", base)
     base = _ANY_HANDLE.sub(" ", base)
+    base = _JOIN_TAG.sub(" ", base)  # "Join:-" promo prefix
     base = base.replace("_", " ")
     base = re.sub(r"\s+", " ", base).strip()
     base = _LEAD_JUNK.sub("", base).strip()
@@ -486,3 +487,16 @@ def msg_link(chat_id, msg_id):
     if c.startswith("-100") and msg_id:
         return f"https://t.me/c/{c[4:]}/{msg_id}"
     return ""
+
+
+_ALL_HANDLES = re.compile(r"@\w+")
+_JOIN_TAG = re.compile(r"\bjoin\s*[:\-\u2013\u2014]+", re.I)
+
+
+def display_name(name):
+    """File name for search buttons: no @handles, no 'Join:-', no links, no leading junk."""
+    name = _URL.sub(" ", name or "")
+    name = _ALL_HANDLES.sub(" ", name)
+    name = _JOIN_TAG.sub(" ", name)
+    name = re.sub(r"\s+", " ", name).strip()
+    return _LEAD_JUNK.sub("", name).strip() or (name or "file")

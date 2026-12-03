@@ -9,7 +9,7 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 
 from config import Config
 from core import db, reply_temp, send_poster, sessions, spell
-from utils import esc, humanbytes, parse_query, titles_cache
+from utils import display_name, esc, humanbytes, parse_query, titles_cache
 
 FACETS = [
     ("language", "🌐 Language"), ("season", "📺 Season"), ("episode", "🎞 Episode"),
@@ -70,7 +70,7 @@ def render(sess, sid, client, group):
     sess["page"] = page
     rows = []
     for d in res[page * per:(page + 1) * per]:
-        label = f"[{humanbytes(d.get('file_size'))}] {d['file_name']}"[:60]
+        label = f"[{humanbytes(d.get('file_size'))}] {display_name(d['file_name'])}"[:60]
         if group:
             rows.append([Btn(label, url=f"https://t.me/{client.me.username}?start=f_{d['_id']}")])
         else:
