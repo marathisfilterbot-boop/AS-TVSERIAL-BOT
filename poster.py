@@ -1,0 +1,77 @@
+"""Admin: set a poster once per serial name. It is used for every episode of that serial automatically."""
+import asyncio
+
+from pyrogram import Client, filters
+
+from core import admin_only, db, main_bot
+from utils import esc, make_poster, norm_key, words
+
+ADM = admin_only & main_bot
+USAGE = (
+    "🖼 <b>Serial poster</b>\n"
+    "Send a photo with the caption (or reply to a photo with):\n"
+    "<code>/setposter Anupamaa</code>\n\n"
+    "• Other spellings of the same serial: <code>/setposter Anupamaa, Anupama</code>\n"
+    "• Optional info text under the poster: <code>/setposter Anupamaa | ⭐ 8.0/10 • Drama • Hindi</code>\n"
+    "• Or write the info on the lines below the name (name must be on the first line)\n\n"
+    "One poster covers every episode and season of that serial.\n"
+    "/posters — list · /delposter name — remove"
+)
+
+
+@Client.on_message(filters.command("setposter") & ADM)
+async def set_poster(client, m):
+    text = m.text or m.caption or ""
+    parts = text.split(None, 1)
+    r = m.reply_to_message
+    photo = m.photo or (r.photo if r else None)
+    if len(parts) < 2 or not photo:
+        return await m.reply(USAGE)
+    first, _, rest = parts[1].partition("\n")  # first line = name(s); lines below it = info text
+    names_part, _, info = first.partition("|")
+    info = "\n".join(x for x in (info.strip(), rest.strip()) if x)
+    names = [n.strip() for n in names_part.split(",") if norm_key(n)]
+    if not names:
+        return await m.reply(USAGE)
+    keys = list(dict.fromkeys(norm_key(n) for n in names))
+    if info.strip():
+        info = esc(info.strip())
+    elif r and r.caption:
+        info = r.caption.html
+    else:
+        info = ""
+    if len(info) > 500:
+        return await m.reply("❌ Info text is too long (max 500 characters).")
+    buf = await client.download_media(photo, in_memory=True)
+    big, small = await asyncio.to_thread(make_poster, bytes(buf.getbuffer()))
+    await db.set_poster(keys, names[0], big, small, info)
+    n = await db.count_query(words(names[0]), {})
+    msg = f"✅ Poster saved for <b>{esc(names[0])}</b>."
+    if n:
+        msg += f"\n{n} indexed file(s) match this name — they all use this poster now."
+    else:
+        msg += "\n⚠️ No indexed file matches this name yet. Check the spelling against the file names."
+    await m.reply(msg)
+
+
+@Client.on_message(filters.command("delposter") & ADM)
+async def del_poster(client, m):
+    if len(m.command) < 2:
+        return await m.reply("Usage: <code>/delposter Anupamaa</code>")
+    key = norm_key(m.text.split(None, 1)[1])
+    await m.reply("✅ Poster removed." if await db.del_poster(key) else "No poster with that name. See /posters")
+
+
+@Client.on_message(filters.command("posters") & ADM)
+async def list_posters(client, m):
+    rows = await db.list_posters()
+    if not rows:
+        return await m.reply("No posters yet.\n\n" + USAGE)
+    rows.sort(key=lambda r: r.get("title", "").lower())
+    text = f"🖼 <b>{len(rows)} poster(s)</b>\n" + "\n".join(
+        f"• {esc(r.get('title', ''))}" + (f" <i>({esc(', '.join(r['keys'][1:]))})</i>" if len(r.get("keys", [])) > 1 else "")
+        for r in rows[:100]
+    )
+    if len(rows) > 100:
+        text += f"\n…and {len(rows) - 100} more"
+    await m.reply(text)
