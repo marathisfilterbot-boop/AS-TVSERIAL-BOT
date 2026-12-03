@@ -12,7 +12,8 @@ USAGE = (
     "Send a photo with the caption (or reply to a photo with):\n"
     "<code>/setposter Anupamaa</code>\n\n"
     "• Other spellings of the same serial: <code>/setposter Anupamaa, Anupama</code>\n"
-    "• Optional info text under the poster: <code>/setposter Anupamaa | ⭐ 8.0/10 • Drama • Hindi</code>\n\n"
+    "• Optional info text under the poster: <code>/setposter Anupamaa | ⭐ 8.0/10 • Drama • Hindi</code>\n"
+    "• Or write the info on the lines below the name (name must be on the first line)\n\n"
     "One poster covers every episode and season of that serial.\n"
     "/posters — list · /delposter name — remove"
 )
@@ -26,7 +27,9 @@ async def set_poster(client, m):
     photo = m.photo or (r.photo if r else None)
     if len(parts) < 2 or not photo:
         return await m.reply(USAGE)
-    names_part, _, info = parts[1].partition("|")
+    first, _, rest = parts[1].partition("\n")  # first line = name(s); lines below it = info text
+    names_part, _, info = first.partition("|")
+    info = "\n".join(x for x in (info.strip(), rest.strip()) if x)
     names = [n.strip() for n in names_part.split(",") if norm_key(n)]
     if not names:
         return await m.reply(USAGE)
