@@ -130,6 +130,8 @@ class Config:
     MAX_CONCURRENT_RENAMES = _i("MAX_CONCURRENT_RENAMES", 2)
     MAX_CLONES_PER_USER = _i("MAX_CLONES_PER_USER", 1)
     SUPPORT_CHAT = _s("SUPPORT_CHAT")  # https://t.me/....
+    JOIN_BUTTON_URL = _s("JOIN_BUTTON_URL", "https://t.me/As_Official_0")  # button under every file ("" = none)
+    JOIN_BUTTON_TEXT = _s("JOIN_BUTTON_TEXT", "📢 Join Channel")
     UPDATES_CHANNEL = _s("UPDATES_CHANNEL")
     FILE_CAPTION = _s(
         "FILE_CAPTION",

@@ -121,9 +121,12 @@ async def stream_links(uid):
 
 
 def file_markup(uid):
+    rows = []
     if db.on("stream") and Config.URL and Config.BIN_CHANNEL:
-        return Markup([[Btn("▶️ Stream / ⬇️ Download link", callback_data=f"st#{uid}")]])
-    return None
+        rows.append([Btn("▶️ Stream / ⬇️ Download link", callback_data=f"st#{uid}")])
+    if Config.JOIN_BUTTON_URL.startswith("http"):
+        rows.append([Btn(Config.JOIN_BUTTON_TEXT or "📢 Join Channel", url=Config.JOIN_BUTTON_URL)])
+    return Markup(rows) if rows else None
 
 
 # --------------------------------------------------------------------------- gate: force-sub, verify, limits
@@ -353,7 +356,8 @@ async def deliver(client, user, uids, retry_payload=""):
         else:
             await client.send_message(user.id, "❌ This file is no longer available.")
     posters = []
-    if db.on("poster_file"):  # serial poster as a cover, once per serial, before its files
+    # a separate poster message is skipped while the poster is used as the video cover
+    if db.on("poster_file") and not (db.on("video_cover") and not _cover_off):
         seen = set()
         for doc in docs:
             pid = db.poster_for(doc.get("title_key"))
