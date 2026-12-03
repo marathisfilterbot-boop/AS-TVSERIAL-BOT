@@ -49,6 +49,7 @@ FEATURES = [
     ("spell_check", "Spell check", True),
     ("poster", "Serial poster in results", True),
     ("poster_file", "Poster cover with files", True),
+    ("video_cover", "Poster as video cover (Telegram cover)", False),
     ("stream", "Stream / download links", False),
     ("clone", "Clone bot creation", False),
     ("multi_db", "Multiple database", False),

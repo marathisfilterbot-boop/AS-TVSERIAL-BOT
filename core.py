@@ -4,6 +4,7 @@ import io
 import logging
 import secrets
 import time
+from types import SimpleNamespace
 
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus
@@ -231,9 +232,48 @@ async def gate(client, user, retry_payload="", wanted=1):
 
 
 # --------------------------------------------------------------------------- delivery
-async def send_file(client, chat_id, doc, udoc=None):
+_cover_off = False  # set when the installed pyrogram has no video-cover support
+
+
+async def _send_with_cover(client, chat_id, doc, caption, markup, cover_fid):
+    """Send an already-uploaded file by file_id with the poster as Telegram's video cover (no re-upload)."""
+    from pyrogram import raw, utils
+    from pyrogram.file_id import FileId
+
+    d, p = FileId.decode(doc["file_id"]), FileId.decode(cover_fid)
+    media = raw.types.InputMediaDocument(
+        id=raw.types.InputDocument(id=d.media_id, access_hash=d.access_hash, file_reference=d.file_reference),
+        video_cover=raw.types.InputPhoto(id=p.media_id, access_hash=p.access_hash, file_reference=p.file_reference),
+    )
+    r = await client.invoke(raw.functions.messages.SendMedia(
+        peer=await client.resolve_peer(chat_id),
+        media=media,
+        random_id=client.rnd_id(),
+        reply_markup=await markup.write(client) if markup else None,
+        **await utils.parse_text_entities(client, caption, client.parse_mode, None),
+    ))
+    for u in getattr(r, "updates", []):
+        if isinstance(u, (raw.types.UpdateNewMessage, raw.types.UpdateNewChannelMessage)):
+            return SimpleNamespace(id=u.message.id)  # deliver() only needs the id (auto-delete)
+    return SimpleNamespace(id=0)
+
+
+async def send_file(client, chat_id, doc, udoc=None, cover_fid=None):
+    global _cover_off
     caption = make_caption(doc, udoc)
     markup = file_markup(doc["_id"])
+    if cover_fid and not _cover_off:
+        try:
+            m = await _send_with_cover(client, chat_id, doc, caption, markup, cover_fid)
+            if m and m.id:
+                return m
+        except TypeError as e:  # pyrogram too old: no video_cover field
+            _cover_off = True
+            log.warning("video cover is not supported by this pyrogram version (%s) - sending without cover", e)
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 1)
+        except Exception as e:
+            log.warning("cover send failed for %s: %s - sending without cover", doc.get("_id"), e)
     try:
         return await client.send_cached_media(chat_id, doc["file_id"], caption=caption, reply_markup=markup)
     except FloodWait as e:
@@ -276,6 +316,29 @@ async def send_poster(client, chat_id, pid, caption, reply_markup=None, reply_to
     return msg
 
 
+async def cover_fid_for(client, pid):
+    """Telegram file_id of the poster photo (for use as a video cover). Uploaded once to BIN/LOG channel if needed."""
+    key = (client.me.id, pid)
+    fid = poster_fids.get(key)
+    if fid:
+        return fid
+    chan = Config.BIN_CHANNEL or Config.LOG_CHANNEL
+    doc = await db.get_poster(pid) if chan else None
+    if not doc:
+        return None
+    bio = io.BytesIO(bytes(doc["photo"]))
+    bio.name = "poster.jpg"
+    try:
+        msg = await client.send_photo(chan, bio)
+    except Exception as e:
+        log.warning("could not upload poster for cover: %s", e)
+        return None
+    if msg and getattr(msg, "photo", None):
+        poster_fids[key] = msg.photo.file_id
+        return poster_fids[key]
+    return None
+
+
 async def deliver(client, user, uids, retry_payload=""):
     """Send one or more indexed files to the user's PM, after the access gate."""
     allowed = await gate(client, user, retry_payload, wanted=len(uids))
@@ -302,8 +365,16 @@ async def deliver(client, user, uids, retry_payload=""):
                 if pm:
                     posters.append(pm)
     sent = []
+    covers = {}  # poster id -> cover file_id
     for doc in docs:
-        msg = await send_file(client, user.id, doc, udoc)
+        cover = None
+        if db.on("video_cover") and not _cover_off:
+            pid = db.poster_for(doc.get("title_key"))
+            if pid:
+                if pid not in covers:
+                    covers[pid] = await cover_fid_for(client, pid)
+                cover = covers[pid]
+        msg = await send_file(client, user.id, doc, udoc, cover)
         if msg:
             sent.append(msg)
         else:
