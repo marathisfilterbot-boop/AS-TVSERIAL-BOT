@@ -7,13 +7,16 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from datetime import datetime, timedelta, timezone
+
 from config import Config
-from core import state
-from utils import TTLDict, humanbytes, sign
+from core import db, state
+from utils import TTLDict, humanbytes, missing_report, norm_key, sign
 
 log = logging.getLogger("web")
 CHUNK = 1024 * 1024  # pyrogram stream_media chunk size
 _msgs = TTLDict(900, 500)
+_miss_cache = TTLDict(300, 50)  # /missing page: (query) -> (blocks, totals)
 routes = web.RouteTableDef()
 
 
@@ -116,6 +119,70 @@ async def download(request):
     except Exception as e:
         log.warning("stream error: %s", e)
     return resp
+
+
+# --------------------------------------------------------------------------- /missing online page (admin link only)
+MISSING_HTML = """<!doctype html><html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Missing Episodes</title>
+<style>
+body{margin:0;background:#0f1115;color:#e8e8e8;font-family:system-ui,sans-serif;padding:14px;max-width:900px;margin:auto}
+h1{font-size:1.3rem;margin:6px 0}.sub{color:#9aa;font-size:.85rem;margin-bottom:12px}
+input[type=text],textarea{width:100%;box-sizing:border-box;background:#171a21;color:#e8e8e8;border:1px solid #333;border-radius:10px;padding:10px;font-size:1rem}
+textarea{height:110px;margin-top:6px}button{background:#2b7cff;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:.95rem;margin-top:6px}
+label{display:inline-block;margin:8px 0;font-size:.95rem}
+details{background:#171a21;border-radius:10px;margin:8px 0;padding:8px 12px}summary{cursor:pointer;font-weight:600;word-break:break-word}
+pre{white-space:pre-wrap;word-break:break-word;margin:8px 0 2px;font-family:inherit;font-size:.9rem;line-height:1.5;color:#cfd3da}
+.box{background:#171a21;border-radius:10px;padding:10px 12px;margin:12px 0}.ok{color:#5fd38a}.no{color:#ff6b6b}
+</style></head><body>
+<h1>📊 Missing Episodes</h1>
+<div class="sub">सिरियल्स: <b>__TITLES__</b> · seasons: <b>__SEASONS__</b> · missing slots: <b>__GAPS__</b> · अपडेट: __TIME__<br>(प्रत्येक season मध्ये सापडलेला पहिला ते शेवटचा episode हीच range धरली आहे)</div>
+<div class="box"><b>✅ काय add केले / ❌ काय नाही — यादी तपासा</b><br>
+<textarea id="list" placeholder="प्रत्येक ओळीत एक सिरियलचे नाव लिहा"></textarea>
+<button onclick="check()">तपासा</button><div id="out"></div></div>
+<input type="text" id="q" placeholder="सिरियल शोधा..." oninput="apply()">
+<label><input type="checkbox" id="only" onchange="apply()"> फक्त missing असलेले</label> · दिसत आहेत: <b id="cnt">0</b>
+<div id="cards">__CARDS__</div>
+<script>
+const norm=s=>s.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');
+const cards=[...document.querySelectorAll('details')];
+const keys=cards.map(c=>norm(c.dataset.name));
+function apply(){const q=norm(document.getElementById('q').value),only=document.getElementById('only').checked;let n=0;
+cards.forEach(c=>{const ok=(!q||norm(c.dataset.name).includes(q))&&(!only||c.dataset.bad==='1');c.style.display=ok?'':'none';if(ok)n++});
+document.getElementById('cnt').textContent=n}
+function check(){const out=document.getElementById('out');out.textContent='';
+const lines=document.getElementById('list').value.split('\\n').map(s=>s.trim()).filter(Boolean);
+lines.forEach(l=>{const k=norm(l);if(!k)return;const hit=keys.some(n=>n.includes(k));
+const d=document.createElement('div');d.className=hit?'ok':'no';d.textContent=(hit?'✅ ':'❌ ')+l;out.appendChild(d)})}
+apply();
+</script></body></html>"""
+
+
+def build_missing_page(blocks, tot):
+    cards = []
+    for b in blocks:
+        head, _, body = b.partition("\n")
+        name = head.replace("\U0001F4FA", "").split("\u2014")[0].strip()
+        bad = "1" if ("\u274C" in b or "only missing here" in b) else "0"
+        cards.append(
+            f'<details data-name="{html.escape(name, quote=True)}" data-bad="{bad}"{" open" if bad == "1" else ""}>'
+            f"<summary>{html.escape(head)}</summary><pre>{html.escape(body)}</pre></details>"
+        )
+    ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%m-%Y %I:%M %p")
+    return (MISSING_HTML.replace("__TITLES__", str(tot["titles"])).replace("__SEASONS__", str(tot["seasons"]))
+            .replace("__GAPS__", str(tot["gaps"])).replace("__TIME__", ist).replace("__CARDS__", "".join(cards)))
+
+
+@routes.get("/missing")
+async def missing_page(request):
+    if not hmac.compare_digest(sign("missing").encode(), request.query.get("t", "").encode()):
+        raise web.HTTPForbidden(text="Invalid link")
+    q = norm_key(request.query.get("q", ""))
+    data = _miss_cache.get(q)
+    if not data:
+        rows, noep = await db.episode_rows(q or None)
+        data = _miss_cache[q] = missing_report(rows, noep)
+    blocks, tot = data
+    return web.Response(text=build_missing_page(blocks, tot), content_type="text/html")
 
 
 def make_app():
