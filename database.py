@@ -70,11 +70,12 @@ def _name_after_episode(fname):
 
 
 def fold_titles(raw, min_parent):
-    """raw: {key: (title, files, sample_file_name)} -> {key: (title, files)}.
+    """raw: {key: (title, files, sample_file_name)} -> ({key: (title, files)}, {key: [folded title keys]}).
     A small title folds into the biggest serial whose name it starts with ("<serial> <episode title>"),
     or - for code-only titles - whose name follows the SxxEyy marker in the file name."""
     parents = sorted((k for k, v in raw.items() if v[1] >= min_parent), key=len, reverse=True)
     out = {k: [v[0], v[1]] for k, v in raw.items()}
+    members = {k: [k] for k in raw}  # row key -> every title key that row stands for
     for k, (t, n, fname) in raw.items():
         if n >= min_parent:
             continue
@@ -82,8 +83,9 @@ def fold_titles(raw, min_parent):
         parent = next((p for p in parents if p != k and (probe + " ").startswith(p + " ")), None)
         if parent:
             out[parent][1] += n
-            del out[k]
-    return {k: (v[0], v[1]) for k, v in out.items()}
+            members[parent].append(k)
+            del out[k], members[k]
+    return {k: (v[0], v[1]) for k, v in out.items()}, members
 
 
 class Database:
@@ -564,7 +566,29 @@ class Database:
                 raw[r["_id"]] = (t, n + r["n"], f)
 
         await asyncio.gather(*[one(d) for d in self.file_dbs])
-        return fold_titles(raw, Config.SERIAL_MERGE_MIN)
+        out, self._ser_members = fold_titles(raw, Config.SERIAL_MERGE_MIN)
+        return out
+
+    def _members(self, keys):
+        m = getattr(self, "_ser_members", {})
+        return list(dict.fromkeys(x for k in keys for x in m.get(k, [k])))
+
+    async def delete_titles(self, keys):
+        """Permanently delete every indexed file of these serials (and of the clip titles folded into them)."""
+        ks = self._members(keys)
+        res = await asyncio.gather(*[d.files.delete_many({"title_key": {"$in": ks}}) for d in self.file_dbs])
+        self._ser_ts = 0
+        return sum(r.deleted_count for r in res)
+
+    async def merge_titles(self, keys, target):
+        """Give all files of these titles one serial name (search words are untouched)."""
+        ks = self._members(keys)
+        tk = " ".join(words(target))
+        res = await asyncio.gather(
+            *[d.files.update_many({"title_key": {"$in": ks}}, {"$set": {"title": target, "title_key": tk}}) for d in self.file_dbs]
+        )
+        self._ser_ts = 0
+        return sum(r.modified_count for r in res)
 
     async def serial_status(self):
         """[(title_key, title, files, has_poster)] sorted by title. File counts are cached for 5 minutes."""
