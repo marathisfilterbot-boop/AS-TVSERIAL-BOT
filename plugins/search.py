@@ -59,6 +59,22 @@ async def group_search(client, m):
     await run_search(client, text, m.from_user, m, group=True, who=mention(m.from_user))
 
 
+PM_OFF_DEFAULT = (
+    "🙋 <b>HEY {name} 😍,</b>\n\n"
+    "<b>YOU CAN SEARCH FOR TV SERIALS ONLY IN OUR GROUP. YOU ARE NOT ALLOWED TO SEARCH DIRECTLY IN THE BOT. "
+    "PLEASE JOIN OUR GROUP BY CLICKING THE {button} BUTTON GIVEN BELOW AND SEARCH YOUR FAVOURITE SERIAL THERE 👇</b>\n\n"
+    "<blockquote>आप केवल हमारे ग्रुप पर ही टीवी सीरियल सर्च कर सकते हो।\n\n"
+    "आपको डायरेक्ट बॉट पर सर्च करने की परमिशन नहीं है। कृपया नीचे दिए गए {button} बटन पर क्लिक करके "
+    "हमारे ग्रुप को जॉइन करें और वहां पर अपना पसंदीदा सीरियल सर्च करें।</blockquote>"
+)
+
+
+def pm_off_text(user):
+    """Message shown when someone searches in the bot's private chat while PM search is switched off."""
+    text = Config.PM_OFF_TEXT or PM_OFF_DEFAULT
+    return text.replace("{name}", mention(user)).replace("{button}", Config.GROUP_BUTTON_TEXT)
+
+
 @Client.on_message(filters.text & filters.private & NOT_CMD & not_banned)
 async def pm_search(client, m):
     user = m.from_user
@@ -67,11 +83,9 @@ async def pm_search(client, m):
     if await try_filter(client, m):
         return
     if not db.on("pm_search"):
-        rows = [[Btn("👥 Search in our group", url=Config.SUPPORT_CHAT)]] if Config.SUPPORT_CHAT else None
-        return await m.reply(
-            "🔕 Searching in private chat is turned off.\nPlease search in the group.",
-            reply_markup=Markup(rows) if rows else None,
-        )
+        link = Config.GROUP_LINK or Config.SUPPORT_CHAT
+        rows = [[Btn(Config.GROUP_BUTTON_TEXT, url=link)]] if link.startswith("http") else None
+        return await m.reply(pm_off_text(user), reply_markup=Markup(rows) if rows else None, disable_web_page_preview=True)
     if not await core.send_force_sub(client, user.id, ""):
         return
     if cooling(user.id):
