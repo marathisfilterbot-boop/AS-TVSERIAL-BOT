@@ -207,37 +207,13 @@ def admin_link():
     return f"https://t.me/{Config.ADMIN_CONTACT}"
 
 
-_PLAN_ICONS = ["🌱", "🔥", "👑", "💎"]
-
-
-def _price_num(price):
-    m = re.search(r"\d+(?:\.\d+)?", price or "")
-    return float(m.group(0)) if m else 0.0
-
-
-def _plan_tags():
-    """Badge per plan index: the middle one is 'Most Popular', the cheapest per file is 'Best Value'."""
-    tags = {}
-    plans = Config.PLANS
-    if len(plans) >= 3:
-        tags[1] = "MOST POPULAR"
-    costs = [(_price_num(p["price"]) / p["total"] if p["total"] and _price_num(p["price"]) else None) for p in plans]
-    valid = [c for c in costs if c is not None]
-    if len(plans) >= 2 and valid:
-        best = costs.index(min(valid))
-        tags.setdefault(best, "BEST VALUE")
-    return tags
-
-
 def plans_markup():
     """Buttons under the plans list: buy a plan, my plan, referral, support, terms."""
-    tags = _plan_tags()
-    rows = []
-    for i, p in enumerate(Config.PLANS):
-        label = f"{_PLAN_ICONS[i % len(_PLAN_ICONS)]} {p['name']} · {p['price']}"
-        if i in tags:
-            label += f" · {tags[i].title()}"
-        rows.append([Btn(label, callback_data=f"pl#buy#{i}")])
+    rows = [
+        [Btn(f"{p.get('emoji', '💳')} {p['name']} — {p['price']}" + (" 🔥" if "popular" in p.get("badge", "").lower() else ""),
+             callback_data=f"pl#buy#{i}")]
+        for i, p in enumerate(Config.PLANS)
+    ]
     second = [Btn("👤 My Plan", callback_data="pl#my")]
     if db.on("referral"):
         second.append(Btn("🎁 Refer & Earn", callback_data="pl#ref"))
@@ -246,36 +222,49 @@ def plans_markup():
     return Markup(rows)
 
 
+def bar(part, whole, size=10):
+    """▰▰▰▱▱▱▱▱▱▱ style progress bar."""
+    filled = 0 if whole <= 0 else max(0, min(size, round(part / whole * size)))
+    return "▰" * filled + "▱" * (size - filled)
+
+
+def per_file(plan):
+    m = re.search(r"\d+(?:\.\d+)?", plan["price"])
+    return f"Rs {float(m.group(0)) / plan['total']:.2f}" if m and plan["total"] else ""
+
+
+def plan_card(p):
+    head = f"{p.get('emoji', '💎')} <b>{esc(p['name']).upper()}</b>  ·  <b>{esc(p['price'])}</b>"
+    if p.get("badge"):
+        head += f"   <i>{esc(p['badge'])}</i>"
+    lines = [f"📅 {p['days']} days", f"📥 {p['daily']} files / day", f"📦 {p['total']} files in total"]
+    if per_file(p):
+        lines.append(f"💸 ≈ {per_file(p)} per file")
+    return head + "\n<blockquote>" + "\n".join(lines) + "</blockquote>"
+
+
 async def plans_text(client, user_id):
-    tags = _plan_tags()
-    cards = []
-    for i, p in enumerate(Config.PLANS):
-        icon = _PLAN_ICONS[i % len(_PLAN_ICONS)]
-        head = f"{icon} <b>{esc(p['name'])}</b>  ·  <b>{esc(p['price'])}</b>"
-        if i in tags:
-            head += f"  ⭐ <i>{tags[i]}</i>"
-        cards.append(
-            f"{head}\n"
-            f"<blockquote>📥 <b>{p['daily']}</b> files every day\n"
-            f"📦 <b>{p['total']}</b> files in total\n"
-            f"⏳ Valid for <b>{p['days']}</b> days</blockquote>"
-        )
     text = (
-        "💎 <b>PREMIUM PLANS</b> 💎\n"
-        "<i>Watch more, wait less.</i>\n\n"
-        "✅ No verification, ever\n"
-        "✅ Much higher daily limit\n"
-        "✅ Instant access to all files\n\n"
-        + "\n".join(cards)
+        "💎 <b>PREMIUM PLANS</b>\n"
+        "<i>More files every day, no verification, no waiting.</i>\n\n"
+        + "\n".join(plan_card(p) for p in Config.PLANS)
     )
-    if Config.FREE_DAILY_LIMIT > 0:
-        text += f"\n🆓 <b>Free:</b> {Config.FREE_DAILY_LIMIT} files/day (verification needed)"
+    free = f"🆓 <b>FREE</b>  ·  {Config.FREE_DAILY_LIMIT} files / day  ·  verification needed" if Config.FREE_DAILY_LIMIT > 0 else ""
+    if free:
+        text += "\n" + free + "\n"
+    text += (
+        "\n✨ <b>Why premium?</b>\n"
+        "✅ Much bigger daily limit\n"
+        "✅ No verification links\n"
+        "✅ Pay once, no auto-renewal\n\n"
+        "🔒 Pay by UPI · plan starts after payment is verified\n"
+        "👇 <b>Tap a plan below to buy</b>"
+    )
     if db.on("referral"):
         text += (
-            f"\n\n🎁 <b>Want it free?</b> Invite {Config.REFERRAL_TARGET} friends → get "
-            f"{Config.REFERRAL_REWARD_DAYS} days premium.\n🔗 <code>https://t.me/{client.me.username}?start=ref_{user_id}</code>"
+            f"\n\n🎁 <b>Want it free?</b> Invite {Config.REFERRAL_TARGET} friends and get "
+            f"{Config.REFERRAL_REWARD_DAYS} days.\n🔗 https://t.me/{client.me.username}?start=ref_{user_id}"
         )
-    text += "\n\n👇 <b>Choose your plan below</b>"
     return text
 
 
@@ -284,19 +273,23 @@ async def myplan_text(client, uid):
     if db.is_premium(u):
         plan = db.plan_of(u)
         if not plan:
-            return f"💎 <b>Premium active</b> until {until_text(u['premium_until'])}"
+            return f"💎 <b>Premium active</b>\n📅 Valid until {until_text(u['premium_until'])}"
         left = max(u.get("plan_left", plan["total"]), 0)
+        used_today = db.daily_count(u)
+        days_left = max(int((u["premium_until"] - time.time()) // 86400), 0)
         text = (
-            f"💎 <b>{esc(plan['name'])}</b> plan active until {until_text(u['premium_until'])}\n"
-            f"Today: {db.daily_count(u)}/{plan['daily']} files\n"
-            f"Plan total left: {left}/{plan['total']} files"
+            f"{plan.get('emoji', '💎')} <b>{esc(plan['name']).upper()} PLAN</b>  ✅ <b>Active</b>\n\n"
+            f"📅 Valid until {until_text(u['premium_until'])}  (<b>{days_left}</b> days left)\n\n"
+            f"📥 Today  <b>{used_today}/{plan['daily']}</b>\n{bar(used_today, plan['daily'])}\n\n"
+            f"📦 Files left  <b>{left}/{plan['total']}</b>\n{bar(left, plan['total'])}"
         )
         if left == 0:
             text += "\n\n⚠️ Your plan's file quota is used up - only the free daily limit applies now.\n\n" + await plans_text(client, uid)
         return text
-    text = "You are on the free plan."
+    text = "🆓 <b>You are on the free plan</b>"
     if Config.FREE_DAILY_LIMIT > 0:
-        text += f"\nToday: {db.daily_count(u)}/{Config.FREE_DAILY_LIMIT} files."
+        used = db.daily_count(u)
+        text += f"\n\n📥 Today  <b>{used}/{Config.FREE_DAILY_LIMIT}</b>\n{bar(used, Config.FREE_DAILY_LIMIT)}"
     return text + "\n\n" + await plans_text(client, uid)
 
 
