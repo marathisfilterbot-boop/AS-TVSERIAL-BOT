@@ -2,6 +2,7 @@
 import asyncio
 import io
 import logging
+import re
 import secrets
 import time
 from types import SimpleNamespace
@@ -206,9 +207,37 @@ def admin_link():
     return f"https://t.me/{Config.ADMIN_CONTACT}"
 
 
+_PLAN_ICONS = ["🌱", "🔥", "👑", "💎"]
+
+
+def _price_num(price):
+    m = re.search(r"\d+(?:\.\d+)?", price or "")
+    return float(m.group(0)) if m else 0.0
+
+
+def _plan_tags():
+    """Badge per plan index: the middle one is 'Most Popular', the cheapest per file is 'Best Value'."""
+    tags = {}
+    plans = Config.PLANS
+    if len(plans) >= 3:
+        tags[1] = "MOST POPULAR"
+    costs = [(_price_num(p["price"]) / p["total"] if p["total"] and _price_num(p["price"]) else None) for p in plans]
+    valid = [c for c in costs if c is not None]
+    if len(plans) >= 2 and valid:
+        best = costs.index(min(valid))
+        tags.setdefault(best, "BEST VALUE")
+    return tags
+
+
 def plans_markup():
     """Buttons under the plans list: buy a plan, my plan, referral, support, terms."""
-    rows = [[Btn(f"💳 {p['name']} — {p['price']}", callback_data=f"pl#buy#{i}")] for i, p in enumerate(Config.PLANS)]
+    tags = _plan_tags()
+    rows = []
+    for i, p in enumerate(Config.PLANS):
+        label = f"{_PLAN_ICONS[i % len(_PLAN_ICONS)]} {p['name']} · {p['price']}"
+        if i in tags:
+            label += f" · {tags[i].title()}"
+        rows.append([Btn(label, callback_data=f"pl#buy#{i}")])
     second = [Btn("👤 My Plan", callback_data="pl#my")]
     if db.on("referral"):
         second.append(Btn("🎁 Refer & Earn", callback_data="pl#ref"))
@@ -218,20 +247,35 @@ def plans_markup():
 
 
 async def plans_text(client, user_id):
-    lines = [
-        f"• <b>{esc(p['name'])}</b> — {esc(p['price'])}\n"
-        f"   {p['daily']} files/day · {p['total']} files in total · {p['days']} days"
-        for p in Config.PLANS
-    ]
-    text = "💎 <b>Premium plans</b>\n\n" + "\n".join(lines)
+    tags = _plan_tags()
+    cards = []
+    for i, p in enumerate(Config.PLANS):
+        icon = _PLAN_ICONS[i % len(_PLAN_ICONS)]
+        head = f"{icon} <b>{esc(p['name'])}</b>  ·  <b>{esc(p['price'])}</b>"
+        if i in tags:
+            head += f"  ⭐ <i>{tags[i]}</i>"
+        cards.append(
+            f"{head}\n"
+            f"<blockquote>📥 <b>{p['daily']}</b> files every day\n"
+            f"📦 <b>{p['total']}</b> files in total\n"
+            f"⏳ Valid for <b>{p['days']}</b> days</blockquote>"
+        )
+    text = (
+        "💎 <b>PREMIUM PLANS</b> 💎\n"
+        "<i>Watch more, wait less.</i>\n\n"
+        "✅ No verification, ever\n"
+        "✅ Much higher daily limit\n"
+        "✅ Instant access to all files\n\n"
+        + "\n".join(cards)
+    )
     if Config.FREE_DAILY_LIMIT > 0:
-        text += f"\n\n🆓 Free: {Config.FREE_DAILY_LIMIT} files/day (with verification)"
-    text += "\n\n👇 Tap a plan below to buy it."
+        text += f"\n🆓 <b>Free:</b> {Config.FREE_DAILY_LIMIT} files/day (verification needed)"
     if db.on("referral"):
         text += (
-            f"\n\n🎁 <b>Free premium:</b> invite {Config.REFERRAL_TARGET} friends and get "
-            f"{Config.REFERRAL_REWARD_DAYS} days.\nYour link: https://t.me/{client.me.username}?start=ref_{user_id}"
+            f"\n\n🎁 <b>Want it free?</b> Invite {Config.REFERRAL_TARGET} friends → get "
+            f"{Config.REFERRAL_REWARD_DAYS} days premium.\n🔗 <code>https://t.me/{client.me.username}?start=ref_{user_id}</code>"
         )
+    text += "\n\n👇 <b>Choose your plan below</b>"
     return text
 
 
