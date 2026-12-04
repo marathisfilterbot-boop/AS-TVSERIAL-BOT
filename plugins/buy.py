@@ -14,8 +14,6 @@ from utils import esc
 
 log = logging.getLogger("buy")
 
-TERMS_DELETE_SECONDS = 60
-
 TERMS = (
     "📜 <b>Terms & Conditions</b>\n\n"
     "• Payments are non-refundable.\n"
@@ -50,13 +48,16 @@ async def _edit(cb, text, markup):
 
 def _pay_text(plan, oid):
     return (
-        f"💳 <b>{esc(plan['name'])}</b> — {esc(plan['price'])}\n"
-        f"{plan['daily']} files/day · {plan['total']} files in total · {plan['days']} days\n\n"
-        f"1️⃣ Pay <b>Rs {esc(_amount(plan['price']))}</b> to this UPI ID (tap to copy):\n"
-        f"<code>{esc(Config.UPI_ID)}</code>\n\n"
-        f"2️⃣ Send the <b>payment screenshot</b> here in this chat.\n\n"
-        f"🧾 Order ID: <code>{oid}</code>\n"
-        "Your plan starts after an admin verifies the payment. Problem? Tap Contact Admin."
+        f"{plan.get('emoji', '💳')} <b>{esc(plan['name']).upper()}</b>  ·  <b>{esc(plan['price'])}</b>\n"
+        f"<blockquote>📅 {plan['days']} days\n📥 {plan['daily']} files / day\n📦 {plan['total']} files in total</blockquote>\n"
+        f"<b>Step 1 · Pay</b>\n"
+        f"💰 Amount: <b>Rs {esc(_amount(plan['price']))}</b>\n"
+        f"🏦 UPI ID: <code>{esc(Config.UPI_ID)}</code>  <i>(tap to copy)</i>\n\n"
+        f"<b>Step 2 · Send proof</b>\n"
+        f"📸 Send the <b>payment screenshot</b> in this chat.\n\n"
+        f"<b>Step 3 · Done</b>\n"
+        f"⚡ Your plan starts as soon as an admin verifies the payment.\n\n"
+        f"🧾 Order ID: <code>{oid}</code>"
     )
 
 
@@ -95,10 +96,7 @@ async def plan_buttons(client, cb):
         return await cb.message.reply(await core.refer_text(client, cb.from_user.id))
     if act == "terms":
         await cb.answer()
-        # the terms message removes itself after 1 minute (handled by core.delete_loop)
-        m = await cb.message.reply(TERMS + "\n\n<i>⏳ This message will be deleted in 1 minute.</i>")
-        await db.schedule_delete(client.me.id, m.chat.id, m.id, time.time() + TERMS_DELETE_SECONDS)
-        return
+        return await cb.message.reply(TERMS)
     await cb.answer()
 
 
