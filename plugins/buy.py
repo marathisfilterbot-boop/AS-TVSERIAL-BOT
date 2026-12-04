@@ -14,6 +14,8 @@ from utils import esc
 
 log = logging.getLogger("buy")
 
+TERMS_DELETE_SECONDS = 60
+
 TERMS = (
     "📜 <b>Terms & Conditions</b>\n\n"
     "• Payments are non-refundable.\n"
@@ -93,7 +95,10 @@ async def plan_buttons(client, cb):
         return await cb.message.reply(await core.refer_text(client, cb.from_user.id))
     if act == "terms":
         await cb.answer()
-        return await cb.message.reply(TERMS)
+        # the terms message removes itself after 1 minute (handled by core.delete_loop)
+        m = await cb.message.reply(TERMS + "\n\n<i>⏳ This message will be deleted in 1 minute.</i>")
+        await db.schedule_delete(client.me.id, m.chat.id, m.id, time.time() + TERMS_DELETE_SECONDS)
+        return
     await cb.answer()
 
 
