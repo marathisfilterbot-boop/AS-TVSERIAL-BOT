@@ -8,6 +8,7 @@
 import asyncio
 import logging
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 
@@ -27,7 +28,8 @@ LITE = {
 
 
 def today():
-    return time.strftime("%Y-%m-%d", time.gmtime())
+    """Date used for the daily file counter - changes at midnight Indian time (UTC+5:30)."""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800))
 
 
 def build_query(words, flt):
@@ -190,17 +192,69 @@ class Database:
             await self.meta.users.update_one({"_id": uid}, {"$set": {"daily": {"d": today(), "n": n}}}, upsert=True)
 
     async def add_premium(self, uid, days):
+        """Add days. A running plan keeps its limits; an expired/no plan becomes plain unlimited premium."""
         u = await self.get_user(uid)
+        if not self.is_premium(u):
+            await self.unset_user(uid, "plan", "plan_left")
         base = max(u.get("premium_until", 0), time.time())
         until = base + days * 86400
         await self.set_user(uid, premium_until=until)
         return until
 
     async def remove_premium(self, uid):
-        await self.unset_user(uid, "premium_until")
+        await self.unset_user(uid, "premium_until", "plan", "plan_left")
+
+    @staticmethod
+    def plan_of(udoc):
+        """The configured plan (dict) a user is on, or None (= old-style unlimited premium)."""
+        name = (udoc or {}).get("plan")
+        return next((p for p in Config.PLANS if p["name"] == name), None)
+
+    async def grant_plan(self, uid, plan, days=None):
+        """Start or renew a limited plan. Same plan still running -> days and file quota add up;
+        any other plan starts fresh. Returns (valid_until, files_left)."""
+        u = await self.get_user(uid)
+        days = days or plan["days"]
+        if self.is_premium(u) and u.get("plan") == plan["name"]:
+            until = u["premium_until"] + days * 86400
+            left = max(u.get("plan_left", 0), 0) + plan["total"]
+        else:
+            until = time.time() + days * 86400
+            left = plan["total"]
+        await self.set_user(uid, premium_until=until, plan=plan["name"], plan_left=left)
+        return until, left
+
+    async def use_plan(self, uid, n):
+        await self.meta.users.update_one({"_id": uid}, {"$inc": {"plan_left": -n}})
 
     async def premium_users(self):
         return [d async for d in self.meta.users.find({"premium_until": {"$gt": time.time()}})]
+
+    # ------------------------------------------------------------------ plan orders (UPI payments checked by an admin)
+    async def new_order(self, uid, name, plan):
+        """Open a payment order for a plan (an older unpaid order of the same user is cancelled)."""
+        oid = "AS" + secrets.token_hex(3).upper()
+        await self.meta.orders.update_many({"uid": uid, "status": "await_proof"}, {"$set": {"status": "cancelled"}})
+        await self.meta.orders.insert_one({
+            "_id": oid, "uid": uid, "name": name, "plan": plan["name"], "price": plan["price"],
+            "status": "await_proof", "ts": time.time(),
+        })
+        return oid
+
+    async def open_order(self, uid):
+        """The user's order that still waits for a payment screenshot (valid for 24 hours)."""
+        return await self.meta.orders.find_one(
+            {"uid": uid, "status": "await_proof", "ts": {"$gt": time.time() - 86400}}, sort=[("ts", -1)]
+        )
+
+    async def claim_order(self, oid, from_status, to_status, **extra):
+        """Atomically move an order to a new status. Returns the order (as it was) or None if it was not in from_status."""
+        return await self.meta.orders.find_one_and_update(
+            {"_id": oid, "status": from_status}, {"$set": {"status": to_status, **extra}}
+        )
+
+    async def pending_orders(self):
+        return [d async for d in self.meta.orders.find({"status": "pending"}).sort("ts", 1).limit(50)]
 
     async def register_referral(self, ref_id, new_id):
         """Returns (total_referrals, reward_days_granted)."""
@@ -214,7 +268,10 @@ class Database:
         reward = 0
         if Config.REFERRAL_TARGET > 0 and count % Config.REFERRAL_TARGET == 0:
             reward = Config.REFERRAL_REWARD_DAYS
-            await self.add_premium(ref_id, reward)
+            if self.is_premium(await self.get_user(ref_id)):
+                await self.add_premium(ref_id, reward)  # keeps the plan they already have
+            else:
+                await self.grant_plan(ref_id, Config.PLANS[0], reward)  # smallest plan's limits
         return count, reward
 
     # ------------------------------------------------------------------ top searches

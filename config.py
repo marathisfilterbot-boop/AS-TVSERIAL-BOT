@@ -120,8 +120,15 @@ class Config:
 
     # ---- Premium / referral
     FREE_DAILY_LIMIT = _i("FREE_DAILY_LIMIT", 10)  # files per day for free users (0 = unlimited)
-    PLANS = [("1 Week", 7, "Rs 29"), ("1 Month", 30, "Rs 79"), ("3 Months", 90, "Rs 199")]
+    # name, validity (days), price text, files per day, files in total for the whole plan
+    PLANS = [
+        {"name": "1 Week", "days": 7, "price": "Rs 29", "daily": 30, "total": 180},
+        {"name": "1 Month", "days": 30, "price": "Rs 79", "daily": 50, "total": 1000},
+        {"name": "3 Months", "days": 90, "price": "Rs 199", "daily": 70, "total": 4000},
+    ]
     PAYMENT_INFO = _s("PAYMENT_INFO", "Contact the admin to buy a plan.")
+    UPI_ID = _s("UPI_ID", "asofficial0@axl")  # shown to buyers
+    ADMIN_CONTACT = _s("ADMIN_CONTACT", "iTS_Anshul_28").lstrip("@").replace("https://t.me/", "")  # support / payment help
     REFERRAL_TARGET = _i("REFERRAL_TARGET", 5)  # invites needed
     REFERRAL_REWARD_DAYS = _i("REFERRAL_REWARD_DAYS", 7)
 

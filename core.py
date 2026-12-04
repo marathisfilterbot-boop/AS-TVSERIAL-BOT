@@ -198,15 +198,71 @@ async def send_verify(client, user, payload):
     await client.send_message(user.id, text, reply_markup=Markup(rows))
 
 
+def until_text(ts):
+    return time.strftime("%d %b %Y, %H:%M UTC", time.gmtime(ts))
+
+
+def admin_link():
+    return f"https://t.me/{Config.ADMIN_CONTACT}"
+
+
+def plans_markup():
+    """Buttons under the plans list: buy a plan, my plan, referral, support, terms."""
+    rows = [[Btn(f"💳 {p['name']} — {p['price']}", callback_data=f"pl#buy#{i}")] for i, p in enumerate(Config.PLANS)]
+    second = [Btn("👤 My Plan", callback_data="pl#my")]
+    if db.on("referral"):
+        second.append(Btn("🎁 Refer & Earn", callback_data="pl#ref"))
+    rows.append(second)
+    rows.append([Btn("💬 Support", url=admin_link()), Btn("📜 Terms", callback_data="pl#terms")])
+    return Markup(rows)
+
+
 async def plans_text(client, user_id):
-    text = "💎 <b>Premium plans</b>\n\n" + "\n".join(f"• {n} — {p}" for n, _d, p in Config.PLANS)
-    text += f"\n\n{esc(Config.PAYMENT_INFO)}"
+    lines = [
+        f"• <b>{esc(p['name'])}</b> — {esc(p['price'])}\n"
+        f"   {p['daily']} files/day · {p['total']} files in total · {p['days']} days"
+        for p in Config.PLANS
+    ]
+    text = "💎 <b>Premium plans</b>\n\n" + "\n".join(lines)
+    if Config.FREE_DAILY_LIMIT > 0:
+        text += f"\n\n🆓 Free: {Config.FREE_DAILY_LIMIT} files/day (with verification)"
+    text += "\n\n👇 Tap a plan below to buy it."
     if db.on("referral"):
         text += (
             f"\n\n🎁 <b>Free premium:</b> invite {Config.REFERRAL_TARGET} friends and get "
             f"{Config.REFERRAL_REWARD_DAYS} days.\nYour link: https://t.me/{client.me.username}?start=ref_{user_id}"
         )
     return text
+
+
+async def myplan_text(client, uid):
+    u = await db.get_user(uid)
+    if db.is_premium(u):
+        plan = db.plan_of(u)
+        if not plan:
+            return f"💎 <b>Premium active</b> until {until_text(u['premium_until'])}"
+        left = max(u.get("plan_left", plan["total"]), 0)
+        text = (
+            f"💎 <b>{esc(plan['name'])}</b> plan active until {until_text(u['premium_until'])}\n"
+            f"Today: {db.daily_count(u)}/{plan['daily']} files\n"
+            f"Plan total left: {left}/{plan['total']} files"
+        )
+        if left == 0:
+            text += "\n\n⚠️ Your plan's file quota is used up - only the free daily limit applies now.\n\n" + await plans_text(client, uid)
+        return text
+    text = "You are on the free plan."
+    if Config.FREE_DAILY_LIMIT > 0:
+        text += f"\nToday: {db.daily_count(u)}/{Config.FREE_DAILY_LIMIT} files."
+    return text + "\n\n" + await plans_text(client, uid)
+
+
+async def refer_text(client, uid):
+    u = await db.get_user(uid)
+    return (
+        f"🎁 <b>Referral program</b>\nInvite {Config.REFERRAL_TARGET} new users and get {Config.REFERRAL_REWARD_DAYS} days of premium "
+        f"(repeats every {Config.REFERRAL_TARGET} invites).\n\nYour referrals: <b>{u.get('refs', 0)}</b>\n"
+        f"Your link:\nhttps://t.me/{client.me.username}?start=ref_{uid}"
+    )
 
 
 async def gate(client, user, retry_payload="", wanted=1):
@@ -217,8 +273,33 @@ async def gate(client, user, retry_payload="", wanted=1):
         return wanted
     udoc = await db.get_user(user.id)
     premium = db.is_premium(udoc) if db.on("premium") else False
-    if premium:
-        return wanted
+    plan = db.plan_of(udoc) if premium else None
+    if premium and not plan:
+        return wanted  # old-style premium: no limits
+    if plan:
+        total_left = udoc.get("plan_left", plan["total"])
+        day_left = plan["daily"] - db.daily_count(udoc)
+        if total_left > 0 and day_left > 0:
+            return min(wanted, total_left, day_left)
+        if total_left > 0:
+            await client.send_message(
+                user.id,
+                f"⛔ Today's limit of {plan['daily']} files for your <b>{esc(plan['name'])}</b> plan is over. "
+                "It resets at midnight (IST).\n\n⬆️ Want more? /plans",
+                reply_markup=plans_markup(),
+            )
+            return 0
+        # the plan's whole file quota is used up: from now on only the free daily limit applies (no verification)
+        left = Config.FREE_DAILY_LIMIT - db.daily_count(udoc) if Config.FREE_DAILY_LIMIT > 0 else wanted
+        if left <= 0:
+            await client.send_message(
+                user.id,
+                f"⛔ The {plan['total']} files of your <b>{esc(plan['name'])}</b> plan are used up. "
+                "Renew or upgrade to continue.\n\n" + await plans_text(client, user.id),
+                reply_markup=plans_markup(),
+            )
+            return 0
+        return min(wanted, left)
     if db.on("token_verify") and udoc.get("verify_until", 0) < time.time():
         await send_verify(client, user, retry_payload)
         return 0
@@ -228,6 +309,7 @@ async def gate(client, user, retry_payload="", wanted=1):
             await client.send_message(
                 user.id,
                 f"⛔ Daily limit of {Config.FREE_DAILY_LIMIT} files reached.\n\n" + await plans_text(client, user.id),
+                reply_markup=plans_markup(),
             )
             return 0
         return min(wanted, left)
@@ -386,8 +468,13 @@ async def deliver(client, user, uids, retry_payload=""):
         await asyncio.sleep(0.3)
     if not sent:
         return 0
-    if db.on("premium") and not is_admin(user.id) and not db.is_premium(udoc):
-        await db.bump_daily(user.id, len(sent))
+    if db.on("premium") and not is_admin(user.id):
+        prem = db.is_premium(udoc)
+        plan = db.plan_of(udoc) if prem else None
+        if not prem or plan:  # free users and limited plans are counted; old-style premium is not
+            await db.bump_daily(user.id, len(sent))
+        if plan and udoc.get("plan_left", plan["total"]) > 0:
+            await db.use_plan(user.id, len(sent))
     if db.on("auto_delete_pm") and Config.AUTO_DELETE_SECONDS > 0:
         when = time.time() + Config.AUTO_DELETE_SECONDS
         note = await client.send_message(
