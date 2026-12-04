@@ -21,8 +21,10 @@ log = logging.getLogger("searchlib")
 
 
 def sort_key(d):
+    # files that have an episode number (or an air date) come first, the rest (clips/promos) go last
+    no_ep = 0 if (d.get("episode") is not None or d.get("air_date")) else 1
     return (
-        (d.get("title") or "").lower(), d.get("season") or 0, d.get("air_date") or "",
+        no_ep, (d.get("title") or "").lower(), d.get("season") or 0, d.get("air_date") or "",
         d.get("episode") or 0, (d.get("file_name") or "").lower(),
     )
 

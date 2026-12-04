@@ -71,6 +71,7 @@ class Config:
     BOT_TOKEN = _s("BOT_TOKEN")
     ADMINS = set(_ints("ADMINS"))
     WORKERS = _i("WORKERS", 16)
+    SERIAL_MERGE_MIN = _i("SERIAL_MERGE_MIN", 20)  # a serial with this many files can absorb clip/promo titles in /serials
     IN_MEMORY = _b("SESSION_IN_MEMORY", True)  # True = no session file (good for Heroku/Render)
 
     # ---- MongoDB (primary + optional overflow databases)

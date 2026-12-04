@@ -15,7 +15,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import BulkWriteError
 
 from config import Config
-from utils import norm_key
+from utils import norm_key, words
 
 log = logging.getLogger("db")
 
@@ -47,6 +47,43 @@ def build_query(words, flt):
     if flt.get("language"):
         q["language"] = {"$all": list(flt["language"])}
     return q
+
+
+_QUAL_STOP = re.compile(r"^(\d{3,4}p|4k|uhd|hd|hdrip|webrip|web|webdl|hdtv|zee5|sonyliv|jiocinema|hotstar|x264|x265|hevc|hindi|marathi)$")
+
+
+def _code_like(key):
+    """'0 6 4z5922558' - every word is a number/code and there is no real word in it."""
+    toks = key.split()
+    return bool(toks) and all(any(c.isdigit() for c in t) for t in toks)
+
+
+def _name_after_episode(fname):
+    """'0_6_4Z5922558_S01E159_Sanai_Chaughade_Heated_720p.mkv' -> words after the SxxEyy marker (until quality)."""
+    m = re.search(r"s\d{1,2}[ ._-]?e\d{1,4}[ ._-]+(.+)", fname or "", re.I)
+    out = []
+    for w in words(m.group(1) if m else ""):
+        if _QUAL_STOP.match(w):
+            break
+        out.append(w)
+    return " ".join(out)
+
+
+def fold_titles(raw, min_parent):
+    """raw: {key: (title, files, sample_file_name)} -> {key: (title, files)}.
+    A small title folds into the biggest serial whose name it starts with ("<serial> <episode title>"),
+    or - for code-only titles - whose name follows the SxxEyy marker in the file name."""
+    parents = sorted((k for k, v in raw.items() if v[1] >= min_parent), key=len, reverse=True)
+    out = {k: [v[0], v[1]] for k, v in raw.items()}
+    for k, (t, n, fname) in raw.items():
+        if n >= min_parent:
+            continue
+        probe = _name_after_episode(fname) if _code_like(k) else k
+        parent = next((p for p in parents if p != k and (probe + " ").startswith(p + " ")), None)
+        if parent:
+            out[parent][1] += n
+            del out[k]
+    return {k: (v[0], v[1]) for k, v in out.items()}
 
 
 class Database:
@@ -513,20 +550,21 @@ class Database:
         return out
 
     async def serial_counts(self):
-        """{title_key: (display_title, file_count)} over every database."""
-        out = {}
+        """{title_key: (display_title, file_count)} over every database, with clip/promo titles folded
+        into the real serial (read-time only - nothing is rewritten in the database)."""
+        raw = {}
 
         async def one(d):
             pipe = [
                 {"$match": {"title_key": {"$ne": ""}}},
-                {"$group": {"_id": "$title_key", "t": {"$first": "$title"}, "n": {"$sum": 1}}},
+                {"$group": {"_id": "$title_key", "t": {"$first": "$title"}, "f": {"$first": "$file_name"}, "n": {"$sum": 1}}},
             ]
             async for r in d.files.aggregate(pipe, allowDiskUse=True):
-                t, n = out.get(r["_id"], (r["t"], 0))
-                out[r["_id"]] = (t, n + r["n"])
+                t, n, f = raw.get(r["_id"], (r["t"], 0, r.get("f") or ""))
+                raw[r["_id"]] = (t, n + r["n"], f)
 
         await asyncio.gather(*[one(d) for d in self.file_dbs])
-        return out
+        return fold_titles(raw, Config.SERIAL_MERGE_MIN)
 
     async def serial_status(self):
         """[(title_key, title, files, has_poster)] sorted by title. File counts are cached for 5 minutes."""
