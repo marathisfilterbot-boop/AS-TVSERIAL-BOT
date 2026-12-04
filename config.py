@@ -128,6 +128,7 @@ class Config:
     ]
     PAYMENT_INFO = _s("PAYMENT_INFO", "Contact the admin to buy a plan.")
     UPI_ID = _s("UPI_ID", "asofficial0@axl")  # shown to buyers
+    UPI_NAME = _s("UPI_NAME", "AS Official")  # payee name shown in the UPI app when the QR / pay link is opened
     ADMIN_CONTACT = _s("ADMIN_CONTACT", "iTS_Anshul_28").lstrip("@").replace("https://t.me/", "")  # support / payment help
     REFERRAL_TARGET = _i("REFERRAL_TARGET", 5)  # invites needed
     REFERRAL_REWARD_DAYS = _i("REFERRAL_REWARD_DAYS", 7)

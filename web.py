@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from config import Config
 from core import db, log_ch, state
-from utils import TTLDict, humanbytes, missing_report, norm_key, sign, words
+from utils import TTLDict, humanbytes, missing_report, norm_key, sign, upi_link, words
 
 log = logging.getLogger("web")
 CHUNK = 1024 * 1024  # pyrogram stream_media chunk size
@@ -31,6 +31,8 @@ async def health(_):
 
 
 async def _load(request):
+    if not db.on("stream"):  # stream/download switched off for everyone (premium included), old links stop working too
+        raise web.HTTPForbidden(text="Streaming and download links are turned off.")
     try:
         mid = int(request.match_info["id"])
     except ValueError:
@@ -290,6 +292,40 @@ async def serials_action(request):
     else:
         return web.json_response({"ok": False, "error": "unknown action"})
     return web.json_response({"ok": True, "files": n})
+
+
+# --------------------------------------------------------------------------- /pay : opens the UPI app with the amount filled in
+PAY_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pay __AMOUNT__</title>
+<style>
+body{margin:0;background:#0f1115;color:#e8e8e8;font-family:system-ui,sans-serif;padding:22px;max-width:520px;margin:auto;text-align:center}
+h1{font-size:1.3rem}.big{font-size:2.2rem;font-weight:700;margin:10px 0}.muted{color:#9aa;font-size:.9rem;line-height:1.5}
+a.btn{display:block;background:#1fa65a;color:#fff;text-decoration:none;border-radius:12px;padding:16px;font-size:1.15rem;font-weight:600;margin:18px 0}
+code{background:#171a21;padding:4px 8px;border-radius:6px;user-select:all}
+</style></head><body>
+<h1>__PLAN__</h1><div class="big">Rs __AMOUNT__</div>
+<a class="btn" id="go" href="__LINK__">📲 Pay with UPI app</a>
+<p class="muted">UPI ID: <code>__UPI__</code><br>Order ID: <code>__OID__</code></p>
+<p class="muted">The amount is filled in for you. If nothing opens, copy the UPI ID and pay Rs __AMOUNT__ manually
+(open this page in your browser using the menu).<br><br>After paying, go back to the bot and send the payment screenshot.</p>
+<script>setTimeout(function(){location.href=document.getElementById('go').href},500)</script>
+</body></html>"""
+
+
+@routes.get("/pay/{oid}/{token}")
+async def pay_page(request):
+    oid = request.match_info["oid"]
+    if not hmac.compare_digest(sign("pay" + oid).encode(), request.match_info["token"].encode()):
+        raise web.HTTPForbidden(text="Invalid link")
+    o = await db.meta.orders.find_one({"_id": oid})
+    if not o:
+        raise web.HTTPNotFound(text="Order not found")
+    amount = (re.search(r"\d+(?:\.\d+)?", o["price"]) or [o["price"]])[0]
+    link = upi_link(o["price"], Config.UPI_ID, Config.UPI_NAME, oid)
+    body = (PAY_HTML.replace("__PLAN__", html.escape(o["plan"])).replace("__AMOUNT__", html.escape(str(amount)))
+            .replace("__LINK__", html.escape(link, quote=True)).replace("__UPI__", html.escape(Config.UPI_ID))
+            .replace("__OID__", html.escape(oid)))
+    return web.Response(text=body, content_type="text/html")
 
 
 def make_app():

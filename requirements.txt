@@ -7,3 +7,4 @@ aiohttp==3.10.10
 python-dotenv==1.0.1
 rapidfuzz==3.10.1
 Pillow==10.4.0
+segno>=1.6,<2

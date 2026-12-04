@@ -4,6 +4,7 @@ import difflib
 import hashlib
 import hmac
 import html
+import io
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ import time
 import unicodedata
 from collections import OrderedDict
 from datetime import date
+from urllib.parse import quote
 from urllib.parse import quote_plus
 
 from config import Config
@@ -500,3 +502,25 @@ def display_name(name):
     name = _JOIN_TAG.sub(" ", name)
     name = re.sub(r"\s+", " ", name).strip()
     return _LEAD_JUNK.sub("", name).strip() or (name or "file")
+
+
+def upi_link(price, upi_id, name, oid):
+    """upi://pay link with the amount already filled in. price is text like "Rs 29"."""
+    m = re.search(r"\d+(?:\.\d+)?", price or "")
+    amount = f"&am={float(m.group(0)):.2f}" if m else ""
+    return f"upi://pay?pa={upi_id}&pn={quote(name)}{amount}&cu=INR&tn={quote('Order ' + oid)}"
+
+
+def make_qr(data):
+    """PNG QR code of `data` as a BytesIO, or None if the 'segno' package is missing."""
+    try:
+        import segno
+
+        buf = io.BytesIO()
+        segno.make(data, error="m").save(buf, kind="png", scale=10, border=4)
+        buf.seek(0)
+        buf.name = "upi_qr.png"
+        return buf
+    except Exception as e:
+        logging.getLogger("utils").warning("could not make QR code: %s", e)
+        return None
