@@ -128,6 +128,8 @@ async def welcome_buttons(client, cb):
         text = await welcome.top_text()
     else:
         text = await welcome.upgrade_text(client, cb.from_user.id)
+        if db.on("premium"):
+            markup = core.plans_markup()
     await cb.answer()
     try:
         if cb.message.photo:

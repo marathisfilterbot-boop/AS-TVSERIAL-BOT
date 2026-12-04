@@ -17,7 +17,7 @@ def _until(ts):
 async def plans(client, m):
     if not db.on("premium"):
         return await m.reply("💎 Premium plans are currently disabled.")
-    await m.reply(await plans_text(client, m.from_user.id))
+    await m.reply(await plans_text(client, m.from_user.id), reply_markup=core.plans_markup())
 
 
 @Client.on_message(filters.command("myplan") & filters.private & not_banned)
@@ -25,25 +25,17 @@ async def myplan(client, m):
     if not db.on("premium"):
         return await m.reply("💎 Premium plans are currently disabled.")
     u = await db.get_user(m.from_user.id)
-    if db.is_premium(u):
-        return await m.reply(f"💎 <b>Premium active</b> until {_until(u['premium_until'])}")
-    text = "You are on the free plan."
-    if Config.FREE_DAILY_LIMIT > 0:
-        text += f"\nToday: {db.daily_count(u)}/{Config.FREE_DAILY_LIMIT} files."
-    await m.reply(text + "\n\n" + await plans_text(client, m.from_user.id))
+    await m.reply(
+        await core.myplan_text(client, m.from_user.id),
+        reply_markup=None if db.is_premium(u) else core.plans_markup(),
+    )
 
 
 @Client.on_message(filters.command("refer") & filters.private & not_banned)
 async def refer(client, m):
     if not (db.on("premium") and db.on("referral")):
         return await m.reply("🎁 Referral rewards are currently disabled.")
-    u = await db.get_user(m.from_user.id)
-    n = u.get("refs", 0)
-    await m.reply(
-        f"🎁 <b>Referral program</b>\nInvite {Config.REFERRAL_TARGET} new users and get {Config.REFERRAL_REWARD_DAYS} days of premium "
-        f"(repeats every {Config.REFERRAL_TARGET} invites).\n\nYour referrals: <b>{n}</b>\n"
-        f"Your link:\nhttps://t.me/{client.me.username}?start=ref_{m.from_user.id}"
-    )
+    await m.reply(await core.refer_text(client, m.from_user.id))
 
 
 # --------------------------------------------------------------------------- admin
@@ -57,6 +49,30 @@ async def add_premium(client, m):
     await core.log_ch(f"💎 Premium +{days}d for <code>{uid}</code> by {mention(m.from_user)}")
     try:
         await client.send_message(uid, f"💎 You are now <b>premium</b> until {_until(until)}. Enjoy!")
+    except Exception:
+        pass
+
+
+@Client.on_message(filters.command("addplan") & admin_only & main_bot)
+async def add_plan(client, m):
+    """/addplan user_id plan_number - plan numbers are the order of /plans (1, 2, 3 ...)."""
+    if len(m.command) < 3 or not m.command[1].isdigit() or not m.command[2].isdigit() \
+            or not 1 <= int(m.command[2]) <= len(Config.PLANS):
+        names = ", ".join(f"{i} = {p['name']}" for i, p in enumerate(Config.PLANS, 1))
+        return await m.reply(f"Usage: <code>/addplan user_id plan_number</code>\n{names}")
+    uid, plan = int(m.command[1]), Config.PLANS[int(m.command[2]) - 1]
+    until, left = await db.grant_plan(uid, plan)
+    await m.reply(
+        f"✅ <code>{uid}</code> is on <b>{esc(plan['name'])}</b> until {_until(until)}\n"
+        f"{plan['daily']} files/day · {left} files left"
+    )
+    await core.log_ch(f"💎 Plan <b>{esc(plan['name'])}</b> for <code>{uid}</code> by {mention(m.from_user)}")
+    try:
+        await client.send_message(
+            uid,
+            f"💎 Your <b>{esc(plan['name'])}</b> plan is active until {_until(until)}.\n"
+            f"{plan['daily']} files/day · {left} files in total. Enjoy! /myplan",
+        )
     except Exception:
         pass
 
@@ -76,7 +92,7 @@ async def premium_users(client, m):
         return await m.reply("No active premium users.")
     rows.sort(key=lambda r: r["premium_until"])
     text = "💎 <b>Premium users</b>\n" + "\n".join(
-        f"• <code>{r['_id']}</code> {esc(r.get('name', ''))} — {_until(r['premium_until'])}" for r in rows[:100]
+        f"• <code>{r['_id']}</code> {esc(r.get('name', ''))} — {esc(r.get('plan', 'unlimited'))} — {_until(r['premium_until'])}" for r in rows[:100]
     )
     if len(rows) > 100:
         text += f"\n…and {len(rows) - 100} more"
