@@ -10,7 +10,7 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 import core
 from config import Config
 from core import admin_link, admin_only, db, is_admin, main_bot, mention, not_banned, plans_markup, plans_text, until_text
-from utils import esc
+from utils import esc, make_qr, sign, upi_link
 
 log = logging.getLogger("buy")
 
@@ -46,12 +46,20 @@ async def _edit(cb, text, markup):
         pass
 
 
-def _pay_text(plan, oid):
-    return (
+def _pay_text(plan, oid, qr=False):
+    text = (
         f"{plan.get('emoji', '💳')} <b>{esc(plan['name']).upper()}</b>  ·  <b>{esc(plan['price'])}</b>\n"
         f"<blockquote>📅 {plan['days']} days\n📥 {plan['daily']} files / day\n📦 {plan['total']} files in total</blockquote>\n"
         f"<b>Step 1 · Pay</b>\n"
-        f"💰 Amount: <b>Rs {esc(_amount(plan['price']))}</b>\n"
+    )
+    if qr:
+        text += (
+            f"📷 Scan this QR with any UPI app - <b>Rs {esc(_amount(plan['price']))}</b> is filled in automatically.\n"
+            "📱 On this phone? Tap <b>Pay with UPI app</b> below.\n"
+        )
+    else:
+        text += f"💰 Amount: <b>Rs {esc(_amount(plan['price']))}</b>\n"
+    text += (
         f"🏦 UPI ID: <code>{esc(Config.UPI_ID)}</code>  <i>(tap to copy)</i>\n\n"
         f"<b>Step 2 · Send proof</b>\n"
         f"📸 Send the <b>payment screenshot</b> in this chat.\n\n"
@@ -59,6 +67,11 @@ def _pay_text(plan, oid):
         f"⚡ Your plan starts as soon as an admin verifies the payment.\n\n"
         f"🧾 Order ID: <code>{oid}</code>"
     )
+    return text
+
+
+def pay_url(oid):
+    return f"{Config.URL}/pay/{oid}/{sign('pay' + oid)}" if Config.URL.startswith("http") else ""
 
 
 # --------------------------------------------------------------------------- buttons
@@ -79,15 +92,30 @@ async def plan_buttons(client, cb):
         except (IndexError, ValueError):
             return await cb.answer("Unknown plan.", show_alert=True)
         oid = await db.new_order(cb.from_user.id, cb.from_user.first_name or "", plan)
-        markup = Markup([
-            [Btn("💬 Contact Admin", url=admin_link())],
-            [Btn("⬅️ Back", callback_data="pl#back")],
-        ])
+        rows = []
+        if pay_url(oid):
+            rows.append([Btn("📲 Pay with UPI app", url=pay_url(oid))])
+        rows += [[Btn("💬 Contact Admin", url=admin_link())], [Btn("⬅️ Back", callback_data="pl#back")]]
+        markup = Markup(rows)
         await cb.answer()
+        qr = make_qr(upi_link(plan["price"], Config.UPI_ID, Config.UPI_NAME, oid))
+        if qr:
+            try:
+                await cb.message.delete()
+            except Exception:
+                pass
+            return await client.send_photo(cb.from_user.id, qr, caption=_pay_text(plan, oid, True), reply_markup=markup)
         return await _edit(cb, _pay_text(plan, oid), markup)
     if act == "back":
         await cb.answer()
-        return await _edit(cb, await plans_text(client, cb.from_user.id), plans_markup())
+        text = await plans_text(client, cb.from_user.id)
+        if cb.message.photo:  # the payment screen is a photo (QR): replace it with the plans list
+            try:
+                await cb.message.delete()
+            except Exception:
+                pass
+            return await client.send_message(cb.from_user.id, text, reply_markup=plans_markup(), disable_web_page_preview=True)
+        return await _edit(cb, text, plans_markup())
     if act == "my":
         await cb.answer()
         return await cb.message.reply(await core.myplan_text(client, cb.from_user.id))
