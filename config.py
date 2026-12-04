@@ -131,6 +131,9 @@ class Config:
     MAX_CONCURRENT_RENAMES = _i("MAX_CONCURRENT_RENAMES", 2)
     MAX_CLONES_PER_USER = _i("MAX_CLONES_PER_USER", 1)
     SUPPORT_CHAT = _s("SUPPORT_CHAT")  # https://t.me/....
+    GROUP_LINK = _s("GROUP_LINK")  # search group shown in the "PM search is off" message (falls back to SUPPORT_CHAT)
+    GROUP_BUTTON_TEXT = _s("GROUP_BUTTON_TEXT", "📝 REQUEST HERE")
+    PM_OFF_TEXT = _s("PM_OFF_TEXT").replace("\\n", "\n")  # optional custom HTML text; {name} and {button} are replaced
     JOIN_BUTTON_URL = _s("JOIN_BUTTON_URL", "https://t.me/As_Official_0")  # button under every file ("" = none)
     JOIN_BUTTON_TEXT = _s("JOIN_BUTTON_TEXT", "📢 Join Channel")
     UPDATES_CHANNEL = _s("UPDATES_CHANNEL")
