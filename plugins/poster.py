@@ -90,22 +90,26 @@ async def list_posters(client, m):
 
 @Client.on_message(filters.command("serials") & ADM)
 async def serials(client, m):
-    """All added serials and whether each has a poster. /serials [noposter|poster] [name]"""
+    """All added serials (most files first) and whether each has a poster. /serials [noposter|poster] [min files] [name]"""
     args = m.command[1:]
     mode = "all"
     if args and args[0].lower() in ("noposter", "no", "missing"):
         mode, args = "no", args[1:]
     elif args and args[0].lower() in ("poster", "yes"):
         mode, args = "yes", args[1:]
+    nums = [a for a in args if a.isdigit()]  # a number = minimum files, e.g. /serials noposter 20
+    args = [a for a in args if not a.isdigit()]
+    min_files = int(nums[0]) if nums else 0
     q = norm_key(" ".join(args))
     rows = await db.serial_status()
     if not rows:
         return await m.reply("No serials indexed yet.")
     total, with_p = len(rows), sum(1 for r in rows if r[3])
-    shown = [r for r in rows if (not q or q in r[0]) and (mode == "all" or (mode == "yes") == r[3])]
+    shown = [r for r in rows if (not q or q in r[0]) and r[2] >= min_files and (mode == "all" or (mode == "yes") == r[3])]
+    shown.sort(key=lambda r: (-r[2], (r[1] or "").lower()))  # most files first
     head = f"🖼 Serials: {total} · ✅ poster: {with_p} · ❌ no poster: {total - with_p}"
-    if mode != "all" or q:
-        head += f"\nShowing {len(shown)}"
+    if mode != "all" or q or min_files:
+        head += f"\nShowing {len(shown)}" + (f" (min {min_files} files)" if min_files else "")
     lines = [f"{'✅' if r[3] else '❌'} {r[1]} ({r[2]} files)" for r in shown]
     markup = None
     if Config.URL.startswith("http"):
