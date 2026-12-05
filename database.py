@@ -121,6 +121,7 @@ class Database:
         await m.users.create_index("premium_until", sparse=True)
         await m.searches.create_index("n")
         await self.load_settings()
+        await self.load_plans()
         log.info("MongoDB connected: %d database(s)", len(self.file_dbs))
 
     async def _file_indexes(self, d):
@@ -229,6 +230,33 @@ class Database:
 
     async def premium_users(self):
         return [d async for d in self.meta.users.find({"premium_until": {"$gt": time.time()}})]
+
+    # ------------------------------------------------------------------ plans edited by an admin from the bot
+    async def load_plans(self):
+        """Plans saved with /editplan replace the ones in config.py."""
+        doc = await self.meta.settings.find_one({"_id": "plans"})
+        if doc and doc.get("list"):
+            Config.PLANS[:] = doc["list"]
+
+    async def save_plans(self):
+        await self.meta.settings.update_one({"_id": "plans"}, {"$set": {"list": list(Config.PLANS)}}, upsert=True)
+
+    async def plan_users(self, name):
+        """(active members, unfinished orders) of a plan."""
+        users = await self.meta.users.count_documents({"plan": name, "premium_until": {"$gt": time.time()}})
+        orders = await self.meta.orders.count_documents({"plan": name, "status": {"$in": ["await_proof", "pending"]}})
+        return users, orders
+
+    async def rename_plan(self, old, new):
+        await self.meta.users.update_many({"plan": old}, {"$set": {"plan": new}})
+        await self.meta.orders.update_many({"plan": old}, {"$set": {"plan": new}})
+
+    async def add_plan_files(self, name, diff):
+        """Give (or take) files from everybody who is on this plan right now. Returns how many people."""
+        r = await self.meta.users.update_many(
+            {"plan": name, "premium_until": {"$gt": time.time()}}, {"$inc": {"plan_left": diff}}
+        )
+        return r.modified_count
 
     # ------------------------------------------------------------------ serial requests
     async def bump_request(self, uid, limit):
