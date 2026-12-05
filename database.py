@@ -595,8 +595,8 @@ class Database:
         return [d async for d in self.meta.clones.find(q)]
 
     # ------------------------------------------------------------------ verification tokens
-    async def save_token(self, token, uid, payload=""):
-        await self.meta.verify.insert_one({"_id": token, "uid": uid, "ts": time.time(), "payload": payload})
+    async def save_token(self, token, uid, payload="", short=True):
+        await self.meta.verify.insert_one({"_id": token, "uid": uid, "ts": time.time(), "payload": payload, "short": short})
 
     async def pop_token(self, token):
         return await self.meta.verify.find_one_and_delete({"_id": token})

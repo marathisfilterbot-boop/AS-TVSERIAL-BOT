@@ -203,16 +203,21 @@ async def send_verify(client, user, payload):
     and the extra ones appear as 'try another server' buttons - so if one shortener is down the user still gets in."""
     async def make(shortener):
         token = secrets.token_urlsafe(8)
-        await db.save_token(token, user.id, payload)
+        await db.save_token(token, user.id, payload, short=bool(shortener))
         raw = f"https://t.me/{client.me.username}?start=verify_{user.id}_{token}"
         if not shortener:
             return raw
-        return await protected_link(raw, shortener[0], shortener[1])
+        link = await protected_link(raw, shortener[0], shortener[1])
+        if not link:
+            await db.pop_token(token)  # unused token of a shortener that failed
+        return link
 
     links = []
     if db.on("shortener") and Config.SHORTENER_LIST:
         res = await asyncio.gather(*[make(s) for s in Config.SHORTENER_LIST])
         links = [l for l in res if l]
+        if not links:
+            log.warning("verify: ALL shorteners failed - sending a direct link (check /testshort)")
     if not links:  # shortener off, or every shortener is down -> direct link (never block the user)
         links = [await make(None)]
     rows = [[Btn("✅ Verify now", url=links[0])]]

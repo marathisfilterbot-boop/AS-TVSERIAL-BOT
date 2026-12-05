@@ -402,10 +402,25 @@ async def shorten_one(domain, api_key, url):
     try:
         text = await _get(f"https://{domain}/api?api={api_key}&url={quote_plus(url)}")
         link = _parse_link(text, ("shortenedUrl", "shortlink", "short_url"))
-        return link if link and link != url else None
+        if link and link != url:
+            return link
+        log.warning("shortener %s gave no link. Reply was: %s", domain, text[:200])
+        return None
     except Exception as e:
         log.warning("shortener %s failed: %s", domain, e)
         return None
+
+
+async def shorten_debug(domain, api_key, url):
+    """Like shorten_one but returns (link, reason) - used by /testshort."""
+    try:
+        text = await _get(f"https://{domain}/api?api={api_key}&url={quote_plus(url)}")
+    except Exception as e:
+        return None, f"could not reach the site: {e}"
+    link = _parse_link(text, ("shortenedUrl", "shortlink", "short_url"))
+    if link and link != url:
+        return link, "ok"
+    return None, f"no link in reply: {text[:150]}"
 
 
 _protect_col = None
