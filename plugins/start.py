@@ -88,6 +88,16 @@ async def start(client, m):
         payload = ""
     if payload.startswith("verify_"):
         return await handle_verify(client, m, payload)
+    if payload == "plans" and db.on("premium"):
+        return await m.reply(await core.plans_text(client, user.id), reply_markup=core.plans_markup(), disable_web_page_preview=True)
+    if payload == "myplan" and db.on("premium"):
+        return await m.reply(await core.myplan_text(client, user.id))
+    if payload == "refer" and db.on("premium") and db.on("referral"):
+        return await m.reply(await core.refer_text(client, user.id))
+    if payload == "follow":
+        return await m.reply(
+            "🔔 <b>Alerts are on!</b>\nI can now message you when a serial you follow gets a new episode.\n\n"
+            "Follow: <code>/follow serial name</code>\nYour list: /following")
     if payload and await process_payload(client, m, payload):
         return
 

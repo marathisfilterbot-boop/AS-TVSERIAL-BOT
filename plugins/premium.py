@@ -2,6 +2,7 @@
 import time
 
 from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 import core
 from config import Config
@@ -11,6 +12,21 @@ from utils import esc
 
 def _until(ts):
     return time.strftime("%d %b %Y, %H:%M UTC", time.gmtime(ts))
+
+
+@Client.on_message(filters.command(["plans", "myplan", "refer"]) & filters.group & not_banned)
+async def plans_in_group(client, m):
+    """Plans are shown in private chat: answer with a button that opens the bot on the right screen."""
+    if not db.on("premium"):
+        return
+    cmd = m.command[0].lower()
+    if cmd == "refer" and not db.on("referral"):
+        return
+    text = {"plans": "💎 <b>Premium plans</b> are shown in the bot's private chat.",
+            "myplan": "👤 <b>Your plan</b> is shown in the bot's private chat.",
+            "refer": "🎁 <b>Referral</b> details are in the bot's private chat."}[cmd]
+    markup = Markup([[Btn("💎 Open in bot", url=f"https://t.me/{client.me.username}?start={cmd}")]])
+    await m.reply(text, quote=True, reply_markup=markup)
 
 
 @Client.on_message(filters.command("plans") & filters.private & not_banned)

@@ -65,9 +65,16 @@ async def _in_channels(_, __, m):
 async def auto_index(client, m):
     media, ftype = get_media(m)
     if media:
-        ins, _dup, _err = await db.save_files([build_doc(m, media, ftype)])
+        doc = build_doc(m, media, ftype)
+        ins, _dup, _err = await db.save_files([doc])
         if ins:
             log.info("auto-indexed %s", getattr(media, "file_name", ""))
+            try:  # tell the people who follow this serial (one message per episode, sent after a short delay)
+                from plugins.follow import queue_notify
+
+                queue_notify(client, doc)
+            except Exception:
+                log.warning("follow alert not queued", exc_info=True)
         # rewrite the channel post caption to: @As_Official_0 / clean name-𝐴𝑁𝑆𝐻𝑈𝐿.mkv
         try:
             raw = getattr(media, "file_name", None) or (m.caption or "").strip().splitlines()[0:1] and (m.caption or "").strip().splitlines()[0]
