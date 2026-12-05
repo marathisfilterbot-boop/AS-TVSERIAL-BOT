@@ -488,6 +488,9 @@ class Database:
     async def add_join_request(self, uid, cid):
         await self.meta.join_requests.update_one({"_id": f"{uid}:{cid}"}, {"$set": {"ts": datetime.now(timezone.utc)}}, upsert=True)
 
+    async def del_join_request(self, uid, cid):
+        await self.meta.join_requests.delete_one({"_id": f"{uid}:{cid}"})
+
     async def has_join_request(self, uid, cid):
         return bool(await self.meta.join_requests.find_one({"_id": f"{uid}:{cid}"}, {"_id": 1}))
 

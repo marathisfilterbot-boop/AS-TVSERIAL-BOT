@@ -26,7 +26,8 @@ pending = TTLDict(600, 500)  # admin confirmations
 spell = TTLDict(1800, 5000)
 req_cache = TTLDict(1800, 5000)  # "request this serial" buttons: key -> (user id, searched text)
 _invite_links = TTLDict(6 * 3600, 200)
-_joined = TTLDict(300, 50000)
+_joined = TTLDict(20, 50000)  # "is a member" answers are re-checked after 20 seconds, so leaving is noticed quickly
+_cleaned = TTLDict(3600, 50000)  # members whose old join-request record was already removed
 _cooldown = TTLDict(3, 50000)
 
 
@@ -162,6 +163,9 @@ async def missing_subs(user_id):
             if m.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
                 raise UserNotParticipant()
             _joined[(user_id, ch)] = True
+            if (user_id, ch) not in _cleaned:  # a real member needs no join-request record: it must not outlive membership
+                _cleaned[(user_id, ch)] = True
+                await db.del_join_request(user_id, ch)
         except UserNotParticipant:
             # a pending join request counts as joined for request-to-join channels
             if (db.on("join_request") or meta.get(ch, {}).get("request")) and await db.has_join_request(user_id, ch):
