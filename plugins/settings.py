@@ -12,8 +12,8 @@ async def _requirement(key):
     """Return a message if the feature cannot be enabled yet, else None."""
     if key == "stream" and not (Config.URL and Config.BIN_CHANNEL):
         return "Set URL and BIN_CHANNEL first."
-    if key == "shortener" and not (Config.SHORTENER_URL and Config.SHORTENER_API):
-        return "Set SHORTENER_URL and SHORTENER_API first."
+    if key == "shortener" and not Config.SHORTENER_LIST:
+        return "Set SHORTENERS (domain|api,domain|api) or SHORTENER_URL + SHORTENER_API first."
     if key == "force_sub" and not await db.fsub_chats():
         return "Add a channel with /addfsub first."
     if key == "multi_db" and len(Config.DATABASE_URIS) < 2:
