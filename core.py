@@ -132,12 +132,16 @@ def file_markup(uid):
 
 
 # --------------------------------------------------------------------------- gate: force-sub, verify, limits
-async def _invite(ch):
+async def _invite(ch, meta=None):
+    """Join link for a force-sub channel: the custom link given to /addfsub, else one the bot creates."""
+    meta = meta or {}
+    if meta.get("link"):
+        return meta["link"]
     link = _invite_links.get(ch)
     if link:
         return link
     main = state["main"]
-    if db.on("join_request"):
+    if db.on("join_request") or meta.get("request"):
         link = (await main.create_chat_invite_link(ch, creates_join_request=True)).invite_link
     else:
         link = await main.export_chat_invite_link(ch)
@@ -149,7 +153,8 @@ async def missing_subs(user_id):
     if not db.on("force_sub"):
         return []
     missing = []
-    for ch in await db.fsub_chats():
+    chats, meta = await db.fsub_config()
+    for ch in chats:
         if _joined.get((user_id, ch)):
             continue
         try:
@@ -158,7 +163,8 @@ async def missing_subs(user_id):
                 raise UserNotParticipant()
             _joined[(user_id, ch)] = True
         except UserNotParticipant:
-            if db.on("join_request") and await db.has_join_request(user_id, ch):
+            # a pending join request counts as joined for request-to-join channels
+            if (db.on("join_request") or meta.get(ch, {}).get("request")) and await db.has_join_request(user_id, ch):
                 _joined[(user_id, ch)] = True
             else:
                 missing.append(ch)
@@ -172,14 +178,15 @@ async def send_force_sub(client, user_id, retry_payload):
     if not missing:
         return True
     rows = []
+    _, meta = await db.fsub_config()
     for i, ch in enumerate(missing, 1):
         try:
-            rows.append([Btn(f"📢 Join channel {i}", url=await _invite(ch))])
+            rows.append([Btn(f"📢 Join channel {i}", url=await _invite(ch, meta.get(ch)))])
         except Exception as e:
             log.warning("invite link failed for %s: %s", ch, e)
     if retry_payload:
         rows.append([Btn("🔄 Try again", url=f"https://t.me/{client.me.username}?start={retry_payload}")])
-    note = "Send a join request" if db.on("join_request") else "Join"
+    note = "Send a join request" if db.on("join_request") or any(meta.get(c, {}).get("request") for c in missing) else "Join"
     await client.send_message(
         user_id, f"🔒 <b>{note} to the channel(s) below to use this bot</b>, then press <b>Try again</b>.",
         reply_markup=Markup(rows),

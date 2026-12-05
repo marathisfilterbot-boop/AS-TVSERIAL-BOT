@@ -464,15 +464,26 @@ class Database:
         return None
 
     # ------------------------------------------------------------------ force-sub, join requests, channels
-    async def fsub_chats(self):
+    async def fsub_config(self):
+        """(channel ids, {id: {"link": custom invite link, "request": bool}}) - /addfsub channels plus FORCE_SUB_CHANNELS."""
         doc = await self.meta.settings.find_one({"_id": "fsub"}) or {}
-        return list(dict.fromkeys(Config.FORCE_SUB_CHANNELS + doc.get("chats", [])))
+        chats = list(dict.fromkeys(Config.FORCE_SUB_CHANNELS + doc.get("chats", [])))
+        return chats, {int(k): v for k, v in (doc.get("meta") or {}).items()}
 
-    async def add_fsub(self, cid):
-        await self.meta.settings.update_one({"_id": "fsub"}, {"$addToSet": {"chats": cid}}, upsert=True)
+    async def fsub_chats(self):
+        return (await self.fsub_config())[0]
+
+    async def add_fsub(self, cid, link="", request=False):
+        """Add (or update) a force-sub channel. A custom link and/or request mode is remembered for it."""
+        upd = {"$addToSet": {"chats": cid}}
+        if link or request:
+            upd["$set"] = {f"meta.{cid}": {"link": link, "request": True}}
+        else:
+            upd["$unset"] = {f"meta.{cid}": ""}
+        await self.meta.settings.update_one({"_id": "fsub"}, upd, upsert=True)
 
     async def del_fsub(self, cid):
-        await self.meta.settings.update_one({"_id": "fsub"}, {"$pull": {"chats": cid}}, upsert=True)
+        await self.meta.settings.update_one({"_id": "fsub"}, {"$pull": {"chats": cid}, "$unset": {f"meta.{cid}": ""}}, upsert=True)
 
     async def add_join_request(self, uid, cid):
         await self.meta.join_requests.update_one({"_id": f"{uid}:{cid}"}, {"$set": {"ts": datetime.now(timezone.utc)}}, upsert=True)
