@@ -14,7 +14,7 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 
 from config import Config
 from database import Database
-from utils import TTLDict, esc, format_name, humanbytes, shorten, sign, titles_cache
+from utils import TTLDict, esc, format_name, humanbytes, protected_link, shorten, sign, titles_cache
 
 log = logging.getLogger("core")
 
@@ -199,10 +199,25 @@ async def send_force_sub(client, user_id, retry_payload):
 
 
 async def send_verify(client, user, payload):
-    token = secrets.token_urlsafe(8)
-    await db.save_token(token, user.id, payload)
-    link = await maybe_short(f"https://t.me/{client.me.username}?start=verify_{user.id}_{token}")
-    rows = [[Btn("✅ Verify now", url=link)]]
+    """One verify button. With several shorteners configured, every shortener gets its OWN single-use token,
+    and the extra ones appear as 'try another server' buttons - so if one shortener is down the user still gets in."""
+    async def make(shortener):
+        token = secrets.token_urlsafe(8)
+        await db.save_token(token, user.id, payload)
+        raw = f"https://t.me/{client.me.username}?start=verify_{user.id}_{token}"
+        if not shortener:
+            return raw
+        return await protected_link(raw, shortener[0], shortener[1])
+
+    links = []
+    if db.on("shortener") and Config.SHORTENER_LIST:
+        res = await asyncio.gather(*[make(s) for s in Config.SHORTENER_LIST])
+        links = [l for l in res if l]
+    if not links:  # shortener off, or every shortener is down -> direct link (never block the user)
+        links = [await make(None)]
+    rows = [[Btn("✅ Verify now", url=links[0])]]
+    for n, l in enumerate(links[1:], start=2):
+        rows.append([Btn(f"🔁 Link not working? Try server {n}", url=l)])
     if Config.VERIFY_TUTORIAL:
         rows.append([Btn("📖 How to verify", url=Config.VERIFY_TUTORIAL)])
     text = f"🔐 <b>Verification required</b>\n\nVerify once and use the bot freely for <b>{Config.VERIFY_HOURS} hours</b>."

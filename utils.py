@@ -377,26 +377,104 @@ titles_cache = TitleCache()
 
 
 # --------------------------------------------------------------------------- shortener
-async def shorten(url):
-    if not (Config.SHORTENER_URL and Config.SHORTENER_API):
-        return url
-    api = f"https://{Config.SHORTENER_URL}/api?api={Config.SHORTENER_API}&url={quote_plus(url)}"
-    try:
-        import aiohttp
+async def _get(api):
+    import aiohttp
 
-        timeout = aiohttp.ClientTimeout(total=15)
-        async with aiohttp.ClientSession(timeout=timeout) as s:
-            async with s.get(api) as r:
-                text = (await r.text()).strip()
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.get(api) as r:
+            return (await r.text()).strip()
+
+
+def _parse_link(text, keys):
+    try:
+        data = json.loads(text)
+        for k in keys:
+            if isinstance(data, dict) and data.get(k):
+                return str(data[k])
+        return None
+    except ValueError:
+        return text if text.startswith("http") else None
+
+
+async def shorten_one(domain, api_key, url):
+    """One shortener -> short link, or None when it is down / returns nothing usable."""
+    try:
+        text = await _get(f"https://{domain}/api?api={api_key}&url={quote_plus(url)}")
+        link = _parse_link(text, ("shortenedUrl", "shortlink", "short_url"))
+        return link if link and link != url else None
+    except Exception as e:
+        log.warning("shortener %s failed: %s", domain, e)
+        return None
+
+
+_protect_col = None
+
+
+def _links():
+    global _protect_col
+    if _protect_col is None:
+        from motor.motor_asyncio import AsyncIOMotorClient
+
+        _protect_col = AsyncIOMotorClient(Config.PROTECT_MONGO_URI, serverSelectionTimeoutMS=8000)[Config.PROTECT_DB].links
+    return _protect_col
+
+
+def _owner():
+    return Config.PROTECT_OWNER or (sorted(Config.ADMINS)[0] if Config.ADMINS else 0)
+
+
+async def protect_register(short_url, orig, via, jtok):
+    """Save one link in the protection site's `links` collection (same fields the protection bot writes)
+    and return the secure link https://<site>/<id>. Returns None on any failure."""
+    if not Config.PROTECT_ON:
+        return None
+    import secrets
+    import string
+    from datetime import datetime, timezone
+
+    col = _links()
+    alphabet = string.ascii_letters + string.digits
+    now = datetime.now(timezone.utc)
+    for _ in range(5):
+        sid = "".join(secrets.choice(alphabet) for _ in range(6))
         try:
-            data = json.loads(text)
-            link = data.get("shortenedUrl") or data.get("shortlink") or data.get("short_url")
-        except ValueError:
-            link = text if text.startswith("http") else None
-        return link or url
-    except Exception as e:  # never block the user because the shortener is down
-        log.warning("shortener failed: %s", e)
-        return url
+            await col.insert_one({
+                "_id": sid, "url": short_url, "orig": orig, "via": via, "owner": _owner(),
+                "clicks": 0, "views": 0, "uniques": 0, "created": now, "updated": now, "deleted": False,
+                "jtok": jtok, "tgurl": orig,
+            })
+            return f"{Config.PROTECT_BASE_URL}/{sid}"
+        except Exception as e:
+            if "duplicate" in str(e).lower() or "E11000" in str(e):
+                continue
+            log.warning("protect insert failed: %s", e)
+            return None
+    return None
+
+
+async def protected_link(raw, domain, api_key):
+    """raw (a t.me link) -> shortener -> protection site. Returns the final link, or None if the shortener failed.
+    If protection is on but fails, the plain short link is returned (the user is never blocked)."""
+    import secrets
+
+    jtok = secrets.token_urlsafe(9) if Config.PROTECT_ON else None
+    inner = f"{Config.PROTECT_BASE_URL}/j/{jtok}" if jtok else raw   # protection site's own 'open Telegram' page
+    short = await shorten_one(domain, api_key, inner)
+    if not short:
+        return None
+    if jtok:
+        return await protect_register(short, raw, domain, jtok) or short
+    return short
+
+
+async def shorten(url):
+    """Failover: first shortener that works. Never blocks the user - returns the plain url if all are down."""
+    for domain, key in Config.SHORTENER_LIST:
+        link = await shorten_one(domain, key, url)
+        if link:
+            return link
+    return url
 
 
 # --------------------------------------------------------------------------- posters

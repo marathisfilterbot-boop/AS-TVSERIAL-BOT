@@ -119,6 +119,23 @@ class Config:
     # ---- Shortener + verification
     SHORTENER_URL = _s("SHORTENER_URL")  # e.g. shrinkme.io
     SHORTENER_API = _s("SHORTENER_API")
+    # several shorteners: SHORTENERS="vplink.in|APIKEY1,liteshort.com|APIKEY2,shrinkme.io|APIKEY3"
+    # (SHORTENER_URL/SHORTENER_API above is added as the first one if SHORTENERS does not already list it)
+    SHORTENERS = _s("SHORTENERS")
+    # link protection = your AS OFFICIAL protection site (same MongoDB `links` collection as the protection bot)
+    PROTECT_MONGO_URI = _s("PROTECT_MONGO_URI")          # the protection bot's MONGO_URI
+    PROTECT_DB = _s("PROTECT_DB", "antibypass")          # its DB_NAME
+    PROTECT_BASE_URL = _s("PROTECT_BASE_URL").rstrip("/")  # e.g. https://as-official-28.vercel.app
+    PROTECT_OWNER = _i("PROTECT_OWNER", 0)               # Telegram id the links are saved under (default: first ADMINS id)
+    PROTECT_ON = bool(PROTECT_MONGO_URI and PROTECT_BASE_URL)
+    SHORTENER_LIST = []
+    for _part in re.split(r"[,\n]+", SHORTENERS):
+        if "|" in _part:
+            _d, _k = _part.split("|", 1)
+            if _d.strip() and _k.strip():
+                SHORTENER_LIST.append((_d.strip().replace("https://", "").rstrip("/"), _k.strip()))
+    if SHORTENER_URL and SHORTENER_API and SHORTENER_URL not in [d for d, _ in SHORTENER_LIST]:
+        SHORTENER_LIST.insert(0, (SHORTENER_URL.replace("https://", "").rstrip("/"), SHORTENER_API))
     VERIFY_HOURS = _i("VERIFY_HOURS", 12)
     VERIFY_MIN_SECONDS = _i("VERIFY_MIN_SECONDS", 15)  # faster than this = bypass
     VERIFY_TUTORIAL = _s("VERIFY_TUTORIAL")
