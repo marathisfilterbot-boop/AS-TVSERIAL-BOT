@@ -14,7 +14,7 @@ from pyrogram.errors import FloodWait, InputUserDeactivated, PeerIdInvalid, User
 import core
 from config import FEATURES, Config
 from core import admin_only, db, main_bot, state
-from utils import esc, human_time, humanbytes, missing_report, msg_link, norm_key, sign
+from utils import esc, human_time, humanbytes, missing_report, msg_link, norm_key, shorten_debug, sign
 
 log = logging.getLogger("admin")
 ADM = admin_only & main_bot
@@ -34,6 +34,27 @@ async def stats(client, m):
         f"⏱ Uptime: {human_time(time.time() - state['started'])}\n\n"
         f"⚙️ <b>Enabled:</b> {on}"
     )
+
+
+@Client.on_message(filters.command("testshort") & ADM)
+async def testshort(client, m):
+    """Try every configured shortener (and the protection database) and say what is wrong."""
+    if not Config.SHORTENER_LIST:
+        return await m.reply("❌ No shortener configured. Set SHORTENERS=domain|api,domain|api in .env")
+    inner = f"{Config.PROTECT_BASE_URL or 'https://t.me'}/j/test{int(time.time())}"
+    lines = [f"🔗 Test URL: <code>{esc(inner)}</code>\n"]
+    for dom, key in Config.SHORTENER_LIST:
+        link, why = await shorten_debug(dom, key, inner)
+        lines.append(("✅" if link else "❌") + f" <b>{esc(dom)}</b> (key {esc(key[:4])}…): " + (esc(link) if link else esc(why)))
+    lines.append("\n🛡 Protection: " + ("ON" if Config.PROTECT_ON else "OFF (PROTECT_MONGO_URI / PROTECT_BASE_URL empty)"))
+    if Config.PROTECT_ON:
+        try:
+            from utils import _links
+            await _links().database.command("ping")
+            lines.append("✅ Protection database reachable")
+        except Exception as e:
+            lines.append(f"❌ Protection database: {esc(str(e)[:150])}")
+    await m.reply("\n".join(lines), disable_web_page_preview=True)
 
 
 @Client.on_message(filters.command("logs") & ADM)

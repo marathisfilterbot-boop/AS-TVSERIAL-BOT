@@ -54,7 +54,7 @@ async def handle_verify(client, m, payload):
     doc = await db.pop_token(token)
     if not doc or doc["uid"] != uid:
         return await m.reply("❌ This link is expired or already used. Request the file again.")
-    if db.on("shortener") and time.time() - doc["ts"] < Config.VERIFY_MIN_SECONDS:
+    if db.on("shortener") and doc.get("short", True) and time.time() - doc["ts"] < Config.VERIFY_MIN_SECONDS:
         return await m.reply("⚠️ Verification failed — the link was opened too quickly. Please try again.")
     await db.set_user(user.id, verify_until=time.time() + Config.VERIFY_HOURS * 3600)
     await m.reply(f"✅ Verified! You can use the bot for the next <b>{Config.VERIFY_HOURS} hours</b>.")
