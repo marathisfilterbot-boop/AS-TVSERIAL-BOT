@@ -170,15 +170,36 @@ async def unbanchat(client, m):
 # --------------------------------------------------------------------------- force-sub channels
 @Client.on_message(filters.command("addfsub") & ADM)
 async def addfsub(client, m):
-    cid, _ = _id_arg(m)
+    cid, rest = _id_arg(m)
     if cid is None:
-        return await m.reply("Usage: <code>/addfsub -1001234567890</code> (bot must be admin there)")
+        return await m.reply(
+            "Usage:\n"
+            "<code>/addfsub -1001234567890</code> - normal channel (the bot makes the join link)\n"
+            "<code>/addfsub -1001234567890 https://t.me/+AbCdEf</code> - use <b>your own link</b> "
+            "(for a request-to-join channel); a pending join request counts as joined\n"
+            "<code>/addfsub -1001234567890 request</code> - the bot makes a request-to-join link\n\n"
+            "The bot must be an admin of the channel."
+        )
+    words = rest.split()
+    link = next((w for w in words if "t.me/" in w or w.startswith("http")), "")
+    if link:
+        if "t.me/" not in link:
+            return await m.reply("❌ The link must be a Telegram link like <code>https://t.me/+AbCdEf</code>")
+        if not link.startswith("http"):
+            link = "https://" + link
+    request = any(w.lower() == "request" for w in words)
     try:
         chat = await client.get_chat(cid)
     except Exception as e:
-        return await m.reply(f"❌ Cannot access it: <code>{esc(str(e))}</code>")
-    await db.add_fsub(cid)
-    await m.reply(f"✅ Force-subscribe channel added: <b>{esc(chat.title or '')}</b>\nTurn the feature on in /settings.")
+        return await m.reply(f"❌ Cannot access it: <code>{esc(str(e))}</code>\nMake the bot an admin of the channel first.")
+    await db.add_fsub(cid, link, request)
+    core._invite_links.pop(cid, None)  # forget an old auto-made link
+    mode = (
+        f"🔗 your link: {esc(link)}\n🙋 pending join requests count as joined" if link
+        else "🙋 request-to-join link (made by the bot); pending requests count as joined" if request
+        else "🔗 normal join link (made by the bot)"
+    )
+    await m.reply(f"✅ Force-subscribe channel added: <b>{esc(chat.title or '')}</b>\n{mode}\nTurn the feature on in /settings.")
 
 
 @Client.on_message(filters.command("delfsub") & ADM)
@@ -187,13 +208,20 @@ async def delfsub(client, m):
     if cid is None:
         return await m.reply("Usage: <code>/delfsub -1001234567890</code>")
     await db.del_fsub(cid)
+    core._invite_links.pop(cid, None)
     await m.reply("✅ Removed.")
 
 
 @Client.on_message(filters.command("fsubs") & ADM)
 async def fsubs(client, m):
-    ch = await db.fsub_chats()
-    await m.reply("📢 <b>Force-subscribe channels</b>\n" + ("\n".join(f"• <code>{c}</code>" for c in ch) or "none"))
+    chats, meta = await db.fsub_config()
+
+    def line(c):
+        info = meta.get(c) or {}
+        how = f"your link: {esc(info['link'])}" if info.get("link") else "request-to-join link (bot)" if info.get("request") else "normal link (bot)"
+        return f"• <code>{c}</code> - {how}"
+
+    await m.reply("📢 <b>Force-subscribe channels</b>\n" + ("\n".join(line(c) for c in chats) or "none"), disable_web_page_preview=True)
 
 
 # --------------------------------------------------------------------------- restart
