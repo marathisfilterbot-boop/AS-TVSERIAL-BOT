@@ -74,6 +74,7 @@ class Config:
     BOT_TOKEN = _s("BOT_TOKEN")
     ADMINS = set(_ints("ADMINS"))
     WORKERS = _i("WORKERS", 16)
+    COLOR_BUTTONS = _b("COLOR_BUTTONS", True)  # green/blue/red control buttons (needs Pyrofork with KeyboardButtonStyle)
     LONG_TITLE_LEN = _i("LONG_TITLE_LEN", 20)  # serial names longer than this get the compact episode-first button label
     SERIAL_MERGE_MIN = _i("SERIAL_MERGE_MIN", 20)  # a serial with this many files can absorb clip/promo titles in /serials
     IN_MEMORY = _b("SESSION_IN_MEMORY", True)  # True = no session file (good for Heroku/Render)

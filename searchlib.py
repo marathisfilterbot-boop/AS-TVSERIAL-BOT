@@ -9,6 +9,22 @@ from pyrogram.errors import MessageNotModified
 from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 from config import Config
+
+try:  # coloured buttons need a Pyrofork build that has KeyboardButtonStyle
+    from pyrogram.types import KeyboardButtonStyle
+except Exception:  # older Pyrofork -> plain grey buttons
+    KeyboardButtonStyle = None
+
+
+def CBtn(text, color=None, **kw):
+    """Inline button with an optional colour: 'green' | 'blue' | 'red'. Falls back to a plain button."""
+    if color and KeyboardButtonStyle is not None and getattr(Config, "COLOR_BUTTONS", True):
+        flag = {"green": "bg_success", "blue": "bg_primary", "red": "bg_danger"}[color]
+        try:
+            return Btn(text, style=KeyboardButtonStyle(**{flag: True}), **kw)
+        except Exception:
+            pass
+    return Btn(text, **kw)
 from core import db, reply_temp, req_cache, send_poster, sessions, spell
 from utils import display_name, esc, humanbytes, parse_query, titles_cache
 
@@ -118,22 +134,22 @@ def render(sess, sid, client, group):
             rows.append([Btn(label, callback_data=f"gf#{d['_id']}")])
     if res:
         if group:
-            rows.append([Btn(f"📤 Send all on this page", url=f"https://t.me/{client.me.username}?start=a_{sid}_{page}")])
+            rows.append([CBtn("📤 Send all on this page", "green", url=f"https://t.me/{client.me.username}?start=a_{sid}_{page}")])
         else:
-            rows.append([Btn("📤 Send all on this page", callback_data=f"sa#{sid}#{page}")])
+            rows.append([CBtn("📤 Send all on this page", "green", callback_data=f"sa#{sid}#{page}")])
     nav = []
     if page > 0:
-        nav.append(Btn("◀️ Back", callback_data=f"pg#{sid}#{page - 1}"))
+        nav.append(CBtn("◀️ Back", "blue", callback_data=f"pg#{sid}#{page - 1}"))
     nav.append(Btn(f"{page + 1}/{pages}", callback_data="noop"))
     if page < pages - 1:
-        nav.append(Btn("Next ▶️", callback_data=f"pg#{sid}#{page + 1}"))
+        nav.append(CBtn("Next ▶️", "blue", callback_data=f"pg#{sid}#{page + 1}"))
     rows.append(nav)
     fbtns = [Btn(label, callback_data=f"fk#{sid}#{kind}") for kind, label in FACETS if len(facet_values(sess, kind)) > 1]
     for i in range(0, len(fbtns), 3):
         rows.append(fbtns[i:i + 3])
     if sess["f"]:
         rows.append([Btn("♻️ Reset filters", callback_data=f"fr#{sid}")])
-    rows.append([Btn("✖️ Close", callback_data="close")])
+    rows.append([CBtn("✖️ Close", "red", callback_data="close")])
     text = f"🎬 <b>{esc(sess['query'])}</b> — {len(res)} file(s)"
     if sess["f"]:
         text += "\n🔎 " + ", ".join(f"{k}: {v}" for k, v in sess["f"].items())
