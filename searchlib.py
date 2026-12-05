@@ -29,6 +29,44 @@ def sort_key(d):
     )
 
 
+def btn_label(d):
+    """Short button text that always shows the episode: '[222.63 MB] S01E159 · 720p · <rest of name>'.
+    The serial name is cut from the file name (it is already in the header), so long serial names
+    no longer push the episode number out of the visible part of the button."""
+    size = f"[{humanbytes(d.get('file_size'))}] "
+    name = display_name(d["file_name"])
+    # short serial names fit on the button -> keep the old full file name
+    if len(re.sub(r"\s+", " ", d.get("title") or "").strip()) <= Config.LONG_TITLE_LEN:
+        return (size + name)[:60]
+    ext = re.search(r"\.(mkv|mp4|avi|mov|webm|ts)$", name, re.I)
+    if ext:
+        name = name[:ext.start()]
+    title_words = re.findall(r"\w+", d.get("title") or "")
+    if title_words:
+        rx = r"^[\W_]*" + r"[\W_]+".join(re.escape(w) for w in title_words) + r"[\W_]*"
+        name = re.sub(rx, "", name, count=1, flags=re.I)
+    # drop season/episode/quality text from the rest - it is shown in the tag instead
+    name = name.replace("_", " ")
+    name = re.sub(r"(?i)\bs\d{1,2}[ .-]?e\d{1,4}\b|\b\d{3,4}p\b", " ", name)
+    if d.get("air_date"):
+        name = re.sub(r"(?i)\b\d{1,2}(st|nd|rd|th)?[ .-]+[a-z]{3,9}[ .-]+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b", " ", name)
+    rest = re.sub(r"[\s_]+", " ", name).strip(" -._")
+    tag = []
+    s, e = d.get("season"), d.get("episode")
+    if e is not None:
+        tag.append(f"S{s:02d}E{e:02d}" if s is not None else f"E{e:02d}")
+    elif d.get("air_date"):
+        tag.append(d["air_date"])
+    if d.get("quality"):
+        tag.append(d["quality"])
+    parts = [" ".join(tag)] if tag else []
+    if rest:
+        parts.append(rest)
+    if not parts:  # nothing parsed - fall back to the plain file name
+        return (size + display_name(d["file_name"]))[:60]
+    return (size + " · ".join(parts))[:60]
+
+
 def _match(d, kind, val):
     if kind == "language":
         return val in (d.get("language") or [])
@@ -73,7 +111,7 @@ def render(sess, sid, client, group):
     sess["page"] = page
     rows = []
     for d in res[page * per:(page + 1) * per]:
-        label = f"[{humanbytes(d.get('file_size'))}] {display_name(d['file_name'])}"[:60]
+        label = btn_label(d)
         if group:
             rows.append([Btn(label, url=f"https://t.me/{client.me.username}?start=f_{d['_id']}")])
         else:

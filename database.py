@@ -754,12 +754,15 @@ class Database:
         return sum(r.deleted_count for r in res)
 
     async def merge_titles(self, keys, target):
-        """Give all files of these titles one serial name (search words are untouched)."""
+        """Give all files of these titles one serial name. The new name's words are ADDED to each file's
+        search tokens (old tokens stay), so the files are found by the new name and the old name."""
         ks = self._members(keys)
-        tk = " ".join(words(target))
-        res = await asyncio.gather(
-            *[d.files.update_many({"title_key": {"$in": ks}}, {"$set": {"title": target, "title_key": tk}}) for d in self.file_dbs]
-        )
+        new_words = list(dict.fromkeys(words(target)))
+        tk = " ".join(new_words)
+        upd = {"$set": {"title": target, "title_key": tk}}
+        if new_words:
+            upd["$addToSet"] = {"tokens": {"$each": new_words}}
+        res = await asyncio.gather(*[d.files.update_many({"title_key": {"$in": ks}}, upd) for d in self.file_dbs])
         self._ser_ts = 0
         return sum(r.modified_count for r in res)
 
