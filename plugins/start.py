@@ -175,6 +175,18 @@ async def added_to_group(client, m):
     await m.reply("Thanks for adding me! 🎬 Send a serial name to search.")
 
 
+@Client.on_chat_member_updated(main_bot)
+async def member_changed(client, upd):
+    """Someone joined or left a force-sub channel: forget what we knew, so leaving takes effect at once."""
+    new = upd.new_chat_member
+    if not new or not getattr(new, "user", None) or upd.chat.id not in await db.fsub_chats():
+        return
+    uid, cid = new.user.id, upd.chat.id
+    core._joined.pop((uid, cid), None)
+    core._cleaned.pop((uid, cid), None)
+    await db.del_join_request(uid, cid)  # an approved/old join request must not let a user who left back in
+
+
 @Client.on_chat_join_request(main_bot)
 async def join_request(client, req):
     if req.chat.id not in await db.fsub_chats():
