@@ -129,13 +129,16 @@ class Config:
     PROTECT_OWNER = _i("PROTECT_OWNER", 0)               # Telegram id the links are saved under (default: first ADMINS id)
     PROTECT_ON = bool(PROTECT_MONGO_URI and PROTECT_BASE_URL)
     SHORTENER_LIST = []
+
     for _part in re.split(r"[,\n]+", SHORTENERS):
         if "|" in _part:
             _d, _k = _part.split("|", 1)
-            if _d.strip() and _k.strip():
-                SHORTENER_LIST.append((_d.strip().replace("https://", "").rstrip("/"), _k.strip()))
-    if SHORTENER_URL and SHORTENER_API and SHORTENER_URL not in [d for d, _ in SHORTENER_LIST]:
-        SHORTENER_LIST.insert(0, (SHORTENER_URL.replace("https://", "").rstrip("/"), SHORTENER_API))
+            _d = re.sub(r"^www\.", "", re.sub(r"^\s*https?://", "", _d.strip(), flags=re.I).split("/")[0].strip().lower())
+            if _d and _k.strip():
+                SHORTENER_LIST.append((_d, _k.strip()))
+    _u = re.sub(r"^www\.", "", re.sub(r"^\s*https?://", "", SHORTENER_URL, flags=re.I).split("/")[0].strip().lower())
+    if _u and SHORTENER_API and _u not in [d for d, _ in SHORTENER_LIST]:
+        SHORTENER_LIST.insert(0, (_u, SHORTENER_API))
     VERIFY_HOURS = _i("VERIFY_HOURS", 12)
     VERIFY_MIN_SECONDS = _i("VERIFY_MIN_SECONDS", 15)  # faster than this = bypass
     VERIFY_TUTORIAL = _s("VERIFY_TUTORIAL")
