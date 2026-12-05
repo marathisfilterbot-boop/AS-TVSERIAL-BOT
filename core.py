@@ -24,6 +24,7 @@ state = {"main": None, "started": time.time(), "indexing": False, "cancel_index"
 sessions = TTLDict(1800, Config.MAX_SESSIONS)  # search sessions
 pending = TTLDict(600, 500)  # admin confirmations
 spell = TTLDict(1800, 5000)
+req_cache = TTLDict(1800, 5000)  # "request this serial" buttons: key -> (user id, searched text)
 _invite_links = TTLDict(6 * 3600, 200)
 _joined = TTLDict(300, 50000)
 _cooldown = TTLDict(3, 50000)
@@ -563,3 +564,15 @@ async def title_loop():
     while True:
         await refresh_titles()
         await asyncio.sleep(1800)
+
+
+def ago(ts):
+    """'5 min ago' style text."""
+    d = max(int(time.time() - ts), 0)
+    if d < 90:
+        return "just now"
+    if d < 3600:
+        return f"{d // 60} min ago"
+    if d < 86400:
+        return f"{d // 3600} h ago"
+    return f"{d // 86400} d ago"

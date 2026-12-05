@@ -125,7 +125,7 @@ class Database:
 
     async def _file_indexes(self, d):
         f = d.files
-        for key in ("tokens", "title_key", "chat_id", "language", "year", "quality", "air_date", "episode"):
+        for key in ("tokens", "title_key", "chat_id", "language", "year", "quality", "air_date", "episode", "ts"):
             await f.create_index(key)
 
     async def load_settings(self):
@@ -229,6 +229,80 @@ class Database:
 
     async def premium_users(self):
         return [d async for d in self.meta.users.find({"premium_until": {"$gt": time.time()}})]
+
+    # ------------------------------------------------------------------ serial requests
+    async def bump_request(self, uid, limit):
+        """True if the user may still send a request today (and counts it)."""
+        u = await self.get_user(uid)
+        day = today()
+        n = u.get("req_n", 0) if u.get("req_day") == day else 0
+        if n >= limit:
+            return False
+        await self.set_user(uid, req_day=day, req_n=n + 1)
+        return True
+
+    async def new_request(self, uid, name, chat_id, msg_id, title, key):
+        """-> (request id, state). state: 'new', 'joined' (someone asked before, you were added) or 'again'."""
+        col = self.meta.requests
+        old = await col.find_one({"key": key, "status": "pending"})
+        if old:
+            if uid in old["uids"]:
+                return old["_id"], "again"
+            await col.update_one(
+                {"_id": old["_id"]},
+                {"$addToSet": {"uids": uid}, "$set": {f"where.{uid}": [chat_id, msg_id], f"names.{uid}": name}},
+            )
+            return old["_id"], "joined"
+        rid = "RQ" + secrets.token_hex(3).upper()
+        await col.insert_one({
+            "_id": rid, "key": key, "title": title, "uids": [uid], "where": {str(uid): [chat_id, msg_id]},
+            "names": {str(uid): name}, "status": "pending", "ts": time.time(),
+        })
+        return rid, "new"
+
+    async def claim_request(self, rid, to_status):
+        return await self.meta.requests.find_one_and_update({"_id": rid, "status": "pending"}, {"$set": {"status": to_status, "done": time.time()}})
+
+    async def pending_requests(self):
+        return [d async for d in self.meta.requests.find({"status": "pending"}).sort("ts", 1).limit(60)]
+
+    # ------------------------------------------------------------------ follow a serial (new episode alerts)
+    async def add_follow(self, uid, key, title):
+        """-> 'ok', 'exists' or 'limit'."""
+        if await self.meta.follows.find_one({"_id": f"{uid}:{key}"}):
+            return "exists"
+        if await self.meta.follows.count_documents({"uid": uid}) >= Config.FOLLOW_LIMIT:
+            return "limit"
+        await self.meta.follows.insert_one({"_id": f"{uid}:{key}", "uid": uid, "key": key, "title": title, "ts": time.time()})
+        return "ok"
+
+    async def del_follow(self, uid, key):
+        return (await self.meta.follows.delete_one({"_id": f"{uid}:{key}"})).deleted_count
+
+    async def user_follows(self, uid):
+        return [d async for d in self.meta.follows.find({"uid": uid}).sort("ts", 1)]
+
+    async def followers_of(self, title_key):
+        """Everyone following a serial whose name is this title key or a word-prefix of it."""
+        ws = (title_key or "").split()
+        prefixes = [" ".join(ws[:i]) for i in range(1, len(ws) + 1)]
+        return [d async for d in self.meta.follows.find({"key": {"$in": prefixes}})] if prefixes else []
+
+    # ------------------------------------------------------------------ latest additions
+    async def latest_files(self, limit=300):
+        async def one(d):
+            return await d.files.find(
+                {"ts": {"$exists": True}}, {"title": 1, "title_key": 1, "season": 1, "episode": 1, "air_date": 1, "ts": 1}
+            ).sort("ts", -1).limit(limit).to_list(limit)
+
+        rows = [x for r in await asyncio.gather(*[one(d) for d in self.file_dbs]) for x in r]
+        rows.sort(key=lambda x: x["ts"], reverse=True)
+        return rows[:limit]
+
+    async def title_parents(self):
+        """{folded clip title key: serial key} - the same folding the /serials list uses."""
+        await self.serial_status()
+        return {c: k for k, ms in getattr(self, "_ser_members", {}).items() for c in ms if c != k}
 
     # ------------------------------------------------------------------ plan orders (UPI payments checked by an admin)
     async def new_order(self, uid, name, plan):

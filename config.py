@@ -61,6 +61,9 @@ FEATURES = [
     ("shortener", "URL shortener", False),
     ("token_verify", "Token verification", False),
     ("auto_delete_pm", "Auto delete in PM", True),
+    ("auto_delete_group", "Auto delete search results in groups", True),
+    ("request", "Serial requests (/request)", True),
+    ("follow", "Follow serials - new episode alerts (/follow)", True),
 ]
 
 
@@ -128,6 +131,12 @@ class Config:
     ]
     PAYMENT_INFO = _s("PAYMENT_INFO", "Contact the admin to buy a plan.")
     UPI_ID = _s("UPI_ID", "asofficial0@axl")  # shown to buyers
+    REQUEST_CHANNEL = _i("REQUEST_CHANNEL", 0)  # where /request messages go (falls back to the admins' PM)
+    REQUEST_DAILY_LIMIT = _i("REQUEST_DAILY_LIMIT", 3)
+    FOLLOW_LIMIT = _i("FOLLOW_LIMIT", 20)  # serials one user can follow
+    FOLLOW_DELAY_SECONDS = _i("FOLLOW_DELAY_SECONDS", 90)  # wait so all qualities of an episode are uploaded first
+    GROUP_DELETE_SECONDS = _i("GROUP_DELETE_SECONDS", 600)  # group search results are deleted after this
+    LIST_MIN_FILES = _i("LIST_MIN_FILES", 3)  # public /list page hides titles with fewer files
     UPI_NAME = _s("UPI_NAME", "AS Official")  # payee name shown in the UPI app when the QR / pay link is opened
     ADMIN_CONTACT = _s("ADMIN_CONTACT", "iTS_Anshul_28").lstrip("@").replace("https://t.me/", "")  # support / payment help
     REFERRAL_TARGET = _i("REFERRAL_TARGET", 5)  # invites needed

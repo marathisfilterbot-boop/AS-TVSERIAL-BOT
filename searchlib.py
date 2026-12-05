@@ -9,7 +9,7 @@ from pyrogram.errors import MessageNotModified
 from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup
 
 from config import Config
-from core import db, reply_temp, send_poster, sessions, spell
+from core import db, reply_temp, req_cache, send_poster, sessions, spell
 from utils import display_name, esc, humanbytes, parse_query, titles_cache
 
 FACETS = [
@@ -109,7 +109,16 @@ def render(sess, sid, client, group):
     return text, Markup(rows)
 
 
-async def _show(client, target, edit, text, markup, pid=None):
+async def _autodel(client, msg, group):
+    """Group search results are removed after GROUP_DELETE_SECONDS to keep the group clean."""
+    if group and msg and db.on("auto_delete_group") and Config.GROUP_DELETE_SECONDS > 0:
+        try:
+            await db.schedule_delete(client.me.id, msg.chat.id, msg.id, time.time() + Config.GROUP_DELETE_SECONDS)
+        except Exception:
+            log.warning("could not schedule result deletion", exc_info=True)
+
+
+async def _show(client, target, edit, text, markup, pid=None, group=False):
     """Send or edit the result message; with a poster it is a photo message (caption = text)."""
     if pid:
         if edit:
@@ -118,16 +127,20 @@ async def _show(client, target, edit, text, markup, pid=None):
                 await target.delete()
             except Exception:
                 pass
-            if not await send_poster(client, chat_id, pid, text, markup):
-                await client.send_message(chat_id, text, reply_markup=markup)
+            sent = await send_poster(client, chat_id, pid, text, markup)
+            if not sent:
+                sent = await client.send_message(chat_id, text, reply_markup=markup)
+            await _autodel(client, sent, group)
             return
-        if await send_poster(client, target.chat.id, pid, text, markup, reply_to=target.id):
+        sent = await send_poster(client, target.chat.id, pid, text, markup, reply_to=target.id)
+        if sent:
+            await _autodel(client, sent, group)
             return
     try:
         if edit:
             await target.edit_text(text, reply_markup=markup)
         else:
-            await target.reply(text, reply_markup=markup, quote=True)
+            await _autodel(client, await target.reply(text, reply_markup=markup, quote=True), group)
     except MessageNotModified:
         pass
     except Exception:
@@ -137,7 +150,7 @@ async def _show(client, target, edit, text, markup, pid=None):
             await target.delete()
         except Exception:
             pass
-        await client.send_message(target.chat.id, text, reply_markup=markup)
+        await _autodel(client, await client.send_message(target.chat.id, text, reply_markup=markup), group)
 
 
 async def run_search(client, query, user, target, *, group, who, edit=False):
@@ -177,8 +190,17 @@ async def run_search(client, query, user, target, *, group, who, edit=False):
     }
     sessions[sid] = sess
     text, markup = render(sess, sid, client, group)
-    await _show(client, target, edit, text, markup, pid)
+    await _show(client, target, edit, text, markup, pid, group)
     return True
+
+
+def _request_row(user, query):
+    """'📝 Request this serial' button (the searched text is kept for 30 minutes)."""
+    if not db.on("request"):
+        return []
+    key = secrets.token_hex(4)
+    req_cache[key] = (user.id, query)
+    return [Btn("📝 Request this serial", callback_data=f"rq#q#{key}")]
 
 
 async def _no_results(client, query, words, user, target, group, edit):
@@ -189,6 +211,9 @@ async def _no_results(client, query, words, user, target, group, edit):
             key = secrets.token_hex(4)
             spell[key] = (user.id, t)
             rows.append([Btn(f"🔎 {t}"[:60], callback_data=f"sp#{key}")])
+        req = _request_row(user, query)
+        if req:
+            rows.append(req)
         rows.append([Btn("✖️ Close", callback_data="close")])
         text = f"❌ No results for <b>{esc(query)}</b>.\n\n🔤 <b>Did you mean:</b>"
         if edit:
@@ -199,9 +224,11 @@ async def _no_results(client, query, words, user, target, group, edit):
                 await db.schedule_delete(client.me.id, m.chat.id, m.id, time.time() + 120)
         return
     text = f"❌ No results for <b>{esc(query)}</b>.\nCheck the spelling or try just the serial name."
+    req = _request_row(user, query)
+    markup = Markup([req, [Btn("✖️ Close", callback_data="close")]]) if req else None
     if edit:
-        await target.edit_text(text)
+        await target.edit_text(text, reply_markup=markup)
     elif group:
-        await reply_temp(client, target, text, 30)
+        await reply_temp(client, target, text, 90 if markup else 30, reply_markup=markup)
     else:
-        await target.reply(text, quote=True)
+        await target.reply(text, quote=True, reply_markup=markup)

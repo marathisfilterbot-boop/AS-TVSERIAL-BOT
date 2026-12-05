@@ -328,6 +328,70 @@ async def pay_page(request):
     return web.Response(text=body, content_type="text/html")
 
 
+# --------------------------------------------------------------------------- /list : public serial list (no link token needed)
+LIST_HTML = """<!doctype html><html lang="mr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serial List</title>
+<style>
+body{margin:0;background:#0f1115;color:#e8e8e8;font-family:system-ui,sans-serif;padding:14px;max-width:900px;margin:auto}
+h1{font-size:1.35rem;margin:6px 0}.sub{color:#9aa;font-size:.9rem;margin-bottom:12px;line-height:1.5}
+input{width:100%;box-sizing:border-box;background:#171a21;color:#e8e8e8;border:1px solid #333;border-radius:10px;padding:11px;font-size:1rem}
+.az{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.az a{background:#1e2430;color:#e8e8e8;text-decoration:none;border-radius:8px;padding:7px 10px;font-size:.95rem}
+h2{color:#6ab3f3;margin:22px 0 6px;font-size:1.2rem}
+ul{list-style:none;padding:0;margin:0}li{padding:8px 4px;border-bottom:1px solid #1b1f29;word-break:break-word}.n{color:#9aa;font-size:.85rem}
+.req{background:#171a21;border-radius:10px;padding:12px;margin:14px 0;font-size:.95rem;line-height:1.5}
+.req a{color:#6ab3f3}
+</style></head><body>
+<h1>📚 सिरियल यादी</h1>
+<div class="sub">एकूण सिरियल्स: <b>__TOTAL__</b> · फाईल्स: <b>__FILES__</b> · अपडेट: __TIME__</div>
+<input type="text" id="q" placeholder="सिरियल शोधा..." oninput="apply()">
+<div class="az">__AZ__</div>
+<div class="req">तुम्हाला हवा असलेला सिरियल यादीत नाही? बॉटमध्ये लिहा: <b>/request सिरियलचे नाव</b>__BOT__</div>
+<div id="list">__BODY__</div>
+<p class="sub" id="none" style="display:none">काही सापडले नाही.</p>
+<script>
+const norm=s=>s.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');
+const items=[...document.querySelectorAll('li')],heads=[...document.querySelectorAll('h2')];
+function apply(){const q=norm(document.getElementById('q').value);let any=false;
+items.forEach(li=>{const ok=!q||norm(li.dataset.name).includes(q);li.style.display=ok?'':'none';if(ok)any=true});
+heads.forEach(h=>{let n=h.nextElementSibling,vis=false;[...n.children].forEach(li=>{if(li.style.display!=='none')vis=true});h.style.display=vis?'':'none';n.style.display=vis?'':'none'});
+document.getElementById('none').style.display=any?'none':''}
+</script></body></html>"""
+
+
+def _letter(title):
+    ch = (title or "#").strip()[:1].upper()
+    return ch if ch.isalpha() else "#"
+
+
+def build_list_page(rows, min_files, bot_username=""):
+    rows = sorted((r for r in rows if r[2] >= min_files), key=lambda r: (r[1] or "").casefold())
+    groups = {}
+    for r in rows:
+        groups.setdefault(_letter(r[1]), []).append(r)
+    order = sorted(groups, key=lambda c: (c == "#", not c.isascii(), c))  # A-Z first, then other scripts, # last
+    az = "".join(f'<a href="#l-{i}">{html.escape(c)}</a>' for i, c in enumerate(order))
+    body = "".join(
+        f'<h2 id="l-{i}">{html.escape(c)}</h2><ul>'
+        + "".join(
+            f'<li data-name="{html.escape(r[1] or "", quote=True)}">{html.escape(r[1] or "")} <span class="n">({r[2]} files)</span></li>'
+            for r in groups[c]
+        )
+        + "</ul>"
+        for i, c in enumerate(order)
+    )
+    ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%m-%Y %I:%M %p")
+    bot = f' · <a href="https://t.me/{html.escape(bot_username)}">@{html.escape(bot_username)}</a>' if bot_username else ""
+    return (LIST_HTML.replace("__TOTAL__", str(len(rows))).replace("__FILES__", str(sum(r[2] for r in rows)))
+            .replace("__TIME__", ist).replace("__AZ__", az).replace("__BODY__", body).replace("__BOT__", bot))
+
+
+@routes.get("/list")
+async def list_page(request):
+    client = state.get("main")
+    username = client.me.username if client and getattr(client, "me", None) else ""
+    return web.Response(text=build_list_page(await db.serial_status(), Config.LIST_MIN_FILES, username), content_type="text/html")
+
+
 def make_app():
     app = web.Application()
     app.add_routes(routes)
