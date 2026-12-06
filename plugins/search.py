@@ -128,18 +128,33 @@ async def on_page(client, cb):
     await cb.answer()
 
 
+FACET_PAGE = 45  # values per page (15 rows x 3) - Telegram allows max 100 buttons per message
+
+
 @Client.on_callback_query(filters.regex(r"^fk#"))
 async def on_facet(client, cb):
-    _, sid, kind = cb.data.split("#")
+    parts = cb.data.split("#")
+    sid, kind = parts[1], parts[2]
+    fpage = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
     s = await _auth(cb, sid)
     if not s:
         return
     label = dict(FACETS)[kind]
     vals = facet_values(s, kind)
-    btns = [Btn(v, callback_data=f"fv#{sid}#{kind}#{v}") for v in vals[:45]]
+    pages = max(1, -(-len(vals) // FACET_PAGE))
+    fpage = min(max(fpage, 0), pages - 1)
+    btns = [Btn(v, callback_data=f"fv#{sid}#{kind}#{v}") for v in vals[fpage * FACET_PAGE:(fpage + 1) * FACET_PAGE]]
     rows = [btns[i:i + 3] for i in range(0, len(btns), 3)]
+    if pages > 1:
+        nav = []
+        if fpage > 0:
+            nav.append(Btn("◀️ Prev", callback_data=f"fk#{sid}#{kind}#{fpage - 1}"))
+        nav.append(Btn(f"{fpage + 1}/{pages}", callback_data="noop"))
+        if fpage < pages - 1:
+            nav.append(Btn("Next ▶️", callback_data=f"fk#{sid}#{kind}#{fpage + 1}"))
+        rows.append(nav)
     rows.append([Btn("⬅️ Back", callback_data=f"pg#{sid}#{s['page']}")])
-    await _edit(cb, f"{label} — choose one:", Markup(rows))
+    await _edit(cb, f"{label} — choose one: ({len(vals)} total)", Markup(rows))
     await cb.answer()
 
 

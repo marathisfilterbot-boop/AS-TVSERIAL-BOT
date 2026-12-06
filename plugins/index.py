@@ -11,11 +11,51 @@ from pyrogram.types import InlineKeyboardButton as Btn, InlineKeyboardMarkup as 
 
 import core
 from core import admin_only, db, main_bot, pending, state
-from utils import build_doc, esc, format_name, parse_query
+from config import Config
+from utils import build_doc, esc, format_name, humanbytes, parse_query
 
 log = logging.getLogger("index")
 LINK = re.compile(r"(?:https?://)?t\.me/(c/)?([\w]+)/(\d+)")
 BATCH = 200  # get_messages limit for bots
+
+
+# --------------------------------------------------------------------------- "new file added" alert
+_new_files = []      # files indexed during the last few seconds
+_flush_task = None
+NOTIFY_WAIT = 8      # seconds: many files posted together -> ONE summary message
+NOTIFY_LINES = 15    # at most this many files are listed in a message
+
+
+async def _flush_new_files():
+    global _flush_task
+    await asyncio.sleep(NOTIFY_WAIT)
+    files, _new_files[:] = list(_new_files), []
+    _flush_task = None
+    if not files:
+        return
+    lines = []
+    for d in files[:NOTIFY_LINES]:
+        ep = f" · E{d['episode']}" if d.get("episode") is not None else ""
+        lines.append(f"• <code>{esc(d.get('file_name') or '')}</code> ({humanbytes(d.get('file_size'))}){ep}")
+    more = f"\n…and <b>{len(files) - NOTIFY_LINES}</b> more" if len(files) > NOTIFY_LINES else ""
+    text = f"✅ <b>{len(files)} new file(s) added</b>\n" + "\n".join(lines) + more
+    if Config.LOG_CHANNEL:
+        await core.log_ch(text)
+    else:  # no log channel -> tell the admins in PM
+        for aid in Config.ADMINS:
+            try:
+                await state["main"].send_message(aid, text)
+            except Exception as e:
+                log.warning("new-file alert to %s failed: %s", aid, e)
+
+
+def notify_new_file(doc):
+    global _flush_task
+    if not Config.INDEX_NOTIFY:
+        return
+    _new_files.append(doc)
+    if _flush_task is None:
+        _flush_task = asyncio.create_task(_flush_new_files())
 
 
 def get_media(m):
@@ -69,6 +109,7 @@ async def auto_index(client, m):
         ins, _dup, _err = await db.save_files([doc])
         if ins:
             log.info("auto-indexed %s", getattr(media, "file_name", ""))
+            notify_new_file(doc)
             try:  # tell the people who follow this serial (one message per episode, sent after a short delay)
                 from plugins.follow import queue_notify
 
