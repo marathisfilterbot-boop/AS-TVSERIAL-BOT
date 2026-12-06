@@ -97,6 +97,7 @@ class Config:
     # ---- Channels (numeric ids like -1001234567890)
     FILE_CHANNELS = _ints("FILE_CHANNELS")
     LOG_CHANNEL = _i("LOG_CHANNEL")
+    INDEX_NOTIFY = _b("INDEX_NOTIFY", True)  # message to LOG_CHANNEL (or admins) when a new file is auto-indexed
     BIN_CHANNEL = _i("BIN_CHANNEL")  # private channel used for stream/download links
     FORCE_SUB_CHANNELS = _ints("FORCE_SUB_CHANNELS")
 
