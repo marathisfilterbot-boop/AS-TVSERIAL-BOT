@@ -171,6 +171,15 @@ class Config:
     MAX_CLONES_PER_USER = _i("MAX_CLONES_PER_USER", 1)
     SUPPORT_CHAT = _s("SUPPORT_CHAT")  # https://t.me/....
     GROUP_LINK = _s("GROUP_LINK")  # search group shown in the "PM search is off" message (falls back to SUPPORT_CHAT)
+    # accept '@name', 't.me/name' or full link
+    for _n in ("SUPPORT_CHAT", "GROUP_LINK"):
+        _v = locals()[_n].strip()
+        if _v.startswith("@"):
+            _v = "https://t.me/" + _v[1:]
+        elif _v.lower().startswith(("t.me/", "telegram.me/")):
+            _v = "https://" + _v
+        locals()[_n] = _v
+    SUPPORT_CHAT, GROUP_LINK = locals()["SUPPORT_CHAT"], locals()["GROUP_LINK"]
     GROUP_BUTTON_TEXT = _s("GROUP_BUTTON_TEXT", "📝 REQUEST HERE")
     PM_OFF_TEXT = _s("PM_OFF_TEXT").replace("\\n", "\n")  # optional custom HTML text; {name} and {button} are replaced
     JOIN_BUTTON_URL = _s("JOIN_BUTTON_URL", "https://t.me/As_Official_0")  # button under every file ("" = none)
