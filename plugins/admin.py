@@ -36,6 +36,24 @@ async def stats(client, m):
     )
 
 
+@Client.on_message(filters.command("buttoncheck") & ADM)
+async def buttoncheck(client, m):
+    """Does the installed Pyrogram fork support coloured buttons?"""
+    import pyrogram
+
+    ver = getattr(pyrogram, "__version__", "?")
+    try:
+        from pyrogram.types import InlineKeyboardButton as B, KeyboardButtonStyle as S
+
+        B("x", callback_data="x", style=S(bg_success=True))
+        ok, why = True, "supported"
+    except Exception as e:
+        ok, why = False, f"{type(e).__name__}: {str(e)[:100]}"
+    await m.reply(f"🎨 Pyrogram fork version: <code>{esc(str(ver))}</code>\n"
+                  f"{'✅' if ok else '❌'} Coloured buttons: {esc(why)}\n"
+                  f"COLOR_BUTTONS setting: <code>{Config.COLOR_BUTTONS}</code>")
+
+
 @Client.on_message(filters.command("testshort") & ADM)
 async def testshort(client, m):
     """Try every configured shortener (and the protection database) and say what is wrong."""
